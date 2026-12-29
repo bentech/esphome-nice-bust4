@@ -1,0 +1,5 @@
+# Nice BiDi-WiFi with read-only ROBUSR10 diagnostics.
+# The base configuration provides the usual cover controls.
+packages:
+  gate: !include nice-wifi.yaml
+  diagnostics: !include robus-diagnostics.yaml

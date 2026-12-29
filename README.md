@@ -1,21 +1,42 @@
-# Nice Bus T4 for ESPHome
+# ESPHome for Nice Bus T4
 
-Control a Nice gate or garage door from Home Assistant using the **Nice BiDi-WiFi**
-module. [nice-wifi.yaml](nice-wifi.yaml) targets the onboard ESP32-WROOM-32E
-using ESPHome's `esp32dev` target and Arduino framework. The module includes the
-Bus T4 interface.
+[![Build and test](https://github.com/bentech/esphome-nice-bust4/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/bentech/esphome-nice-bust4/actions/workflows/build.yml)
 
-**[Flash the BiDi-WiFi](FLASHING.md)** · [Programming pads and boot sequence](FLASHING.md#enter-the-bootloader)
-· [Wireless updates](FLASHING.md#wireless-updates)
+Control a Nice gate or garage door locally from Home Assistant. The
+[`bus_t4` external component](components/bus_t4/) runs on the ESP32 inside
+the **Nice BiDi-WiFi** module, using its built-in Bus T4 interface.
 
-The cover supports open, close, stop and percentage targets. The example also
-provides step-by-step and pedestrian opening buttons, a diagnostic request,
-an automatic closing switch and six Home Assistant actions.
+**[Wiring and flashing](FLASHING.md)** · [Home Assistant controls](#home-assistant-controls)
+· [ROBUS diagnostics](#optional-robusr10-diagnostics) · [Protocol notes](PROTOCOL.md)
+
+| What you need | Where to start |
+| --- | --- |
+| Open, stop, close, pedestrian access and percentage positioning | [Base configuration](nice-wifi.yaml) |
+| ROBUSR10 fault history, beam and STOP inputs, motor readings and service counters | [ROBUS configuration](nice-robus.yaml) |
+| An existing ESPHome device with a suitable Bus T4 interface | [External component setup](#external-component-setup) |
+
+### Hardware tested
+
+The BiDi-WiFi example uses an ESP32-WROOM-32E with ESPHome's `esp32dev`
+target and Arduino framework. A Nice RBA3R10 reporting `ROBUSR10` firmware
+`FG01c` was used to verify a supervised open/close cycle, endpoint feedback,
+wireless updates and idle diagnostics. Travel times and obstruction decoding
+have been tested with simulated data. Other controllers may expose fewer fields.
+
+Flashing the module replaces the Nice firmware and app pairing. Read the
+[backup and wiring guide](FLASHING.md) before connecting a programmer.
 
 ## Build locally
 
 Use Python 3.12 and the ESPHome release pinned in [requirements.txt](requirements.txt).
-From the repository root in PowerShell, run the following once.
+To get a copy in PowerShell, run
+
+```powershell
+git clone https://github.com/bentech/esphome-nice-bust4.git
+cd esphome-nice-bust4
+```
+
+From the repository root, run the following once.
 
 ```powershell
 python -m venv .venv
@@ -29,14 +50,44 @@ They are sufficient for a compile check. **Replace every value in the ignored
 `.\.venv\Scripts\python.exe -c "import base64, secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())"`.
 
 ```powershell
-.\.venv\Scripts\esphome.exe config nice-wifi.yaml
-.\.venv\Scripts\esphome.exe compile nice-wifi.yaml
+$config = "nice-wifi.yaml"  # Use "nice-robus.yaml" for ROBUSR10 diagnostics.
+.\.venv\Scripts\esphome.exe config $config
+.\.venv\Scripts\esphome.exe compile $config
 ```
 
 On Linux or macOS, use `python3`, `cp -n` and the executables in `.venv/bin/`.
 The first build downloads the ESP32 tools. The factory and OTA images are
-`.esphome/build/bengate/build/firmware.factory.bin` and
-`.esphome/build/bengate/build/firmware.ota.bin`. Compiling does not upload them.
+`.esphome/build/nice-gate/build/firmware.factory.bin` and
+`.esphome/build/nice-gate/build/firmware.ota.bin`. Both examples use the same
+build directory. Compile the intended configuration immediately before flashing.
+
+### Moving from Nice_BusT4_Bidi
+
+This is the maintained repository. From an existing checkout of
+[`bentech/Nice_BusT4_Bidi`](https://github.com/bentech/Nice_BusT4_Bidi), run
+
+```sh
+git remote set-url origin https://github.com/bentech/esphome-nice-bust4.git
+git fetch origin
+git diff HEAD origin/main -- nice-wifi.yaml
+```
+
+Back up your own YAML and secrets before updating. Keep your current device
+name, friendly name, web login, API key and entity names. The public examples
+now use `nice-gate` and web user `nicegate`. Changing the Git remote alone
+does not require reflashing the device.
+
+### External component setup
+
+To use the component from GitHub, replace the local `external_components`
+block in the [base example](nice-wifi.yaml) with the following block.
+Keep the UART and cover configuration that matches your hardware.
+
+```yaml
+external_components:
+  - source: github://bentech/esphome-nice-bust4@main
+    components: [bus_t4]
+```
 
 ## Configuration
 
@@ -52,7 +103,7 @@ Keep the YAML alongside the `components` directory when copying it to ESPHome.
 | `use_address` | `0x0066` | This adapter's source address |
 | `api_key` | Secret | Shared by the encrypted native API and [ESPHome OTA](https://esphome.io/components/ota/esphome/#encryption) |
 | `ota_pass` | Secret | Fallback hotspot password, retained under its original name |
-| `web_password` | Secret | Web interface password for user `bengate` on port 80 |
+| `web_password` | Secret | Web interface password for user `nicegate` on port 80 |
 
 Existing installations need the new `web_password` secret. The web server uses
 digest authentication over HTTP and has web uploads disabled. Keep it on a trusted
@@ -105,7 +156,8 @@ See the [protocol notes](PROTOCOL.md) for action parameters and packet examples.
 
 ### Optional ROBUSR10 diagnostics
 
-For a cover with ID `nice_cover`, include [robus-diagnostics.yaml](robus-diagnostics.yaml)
+Use [nice-robus.yaml](nice-robus.yaml) for a complete example. For an existing
+cover with ID `nice_cover`, include [robus-diagnostics.yaml](robus-diagnostics.yaml)
 in the device YAML. If you already have a `packages` section, add just the second line.
 
 ```yaml
@@ -162,8 +214,15 @@ g++ -std=c++17 -Wall -Wextra -Werror -Icomponents/bus_t4 tests/protocol_test.cpp
 
 ## Credits
 
-Based on [pruwait/Nice_BusT4](https://github.com/pruwait/Nice_BusT4).
+This independently maintained project builds on
+[pruwait/Nice_BusT4](https://github.com/pruwait/Nice_BusT4) and retains its
+Git history. The original contributors are listed in the
+[commit log](https://github.com/bentech/esphome-nice-bust4/commits/main/).
 BiDi-WiFi pin assignments were checked against the [community schematic](https://github.com/gashtaan/nice-bidiwifi-firmware/blob/main/schematics/bidiwifi.pdf)
 and [ESPHome hardware example](https://github.com/makstech/esphome-BusT4/blob/main/example.yaml).
 The original project reported tests with Wingo5000/MCA5, Robus RB500HS,
-SO2000, Road 400 and DPRO924. This ESP32 revision still needs hardware testing.
+SO2000, Road 400 and DPRO924. These models have not been retested with this revision.
+
+For a [compatibility report](https://github.com/bentech/esphome-nice-bust4/issues),
+include the controller model, firmware, ESPHome version and a short, redacted
+Bus T4 log. Keep credentials, remote identifiers and firmware backups private.

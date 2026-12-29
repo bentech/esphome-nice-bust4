@@ -23,10 +23,10 @@ jobs:
           python -m pip install -r requirements.txt
           cp secrets.example.yaml secrets.yaml
           esphome config nice-wifi.yaml
+          esphome config nice-robus.yaml
           cat > ci-robus.yaml <<'YAML'
           packages:
-            base: !include nice-wifi.yaml
-            diagnostics: !include robus-diagnostics.yaml
+            robus: !include nice-robus.yaml
             controls: !include robus-extra-controls.yaml
           YAML
           esphome compile ci-robus.yaml

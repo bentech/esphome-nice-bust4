@@ -14,7 +14,7 @@ If the module already runs this project and responds over Wi-Fi, skip to
 
 ## Prepare the firmware
 
-Use PowerShell in the NiceBus folder. Follow [Build locally](README.md#build-locally)
+Use PowerShell in the repository root. Follow [Build locally](README.md#build-locally)
 to set up `.venv` and `secrets.yaml`. Replace all example values, including
 the API key, web password and fallback hotspot password. Keep your API key
 for Home Assistant and later OTA updates. The build used for tests contains
@@ -28,9 +28,10 @@ $settings = Get-Content secrets.yaml -Raw
 if ($settings -match 'example-(network|wifi|hotspot|web)|AQIDBAUGBwgJCgsM') {
     throw "Replace the public example values in secrets.yaml before flashing."
 }
-& $esphome compile nice-wifi.yaml
+$config = "nice-wifi.yaml"  # Use "nice-robus.yaml" for ROBUSR10 diagnostics.
+& $esphome compile $config
 if ($LASTEXITCODE -ne 0) { throw "Build failed. Do not flash a previous image." }
-$factory = (Resolve-Path ".\.esphome\build\bengate\build\firmware.factory.bin").Path
+$factory = (Resolve-Path ".\.esphome\build\nice-gate\build\firmware.factory.bin").Path
 & $python -m serial.tools.list_ports -v
 ```
 
@@ -152,7 +153,7 @@ if ($LASTEXITCODE -ne 0) { throw "Firmware verification failed." }
 2. Check API logs. Substitute the assigned IP address if mDNS fails.
 
 ```powershell
-& $esphome logs nice-wifi.yaml --device bengate.local
+& $esphome logs $config --device nice-gate.local
 ```
 
 3. On the bench, a disconnected controller and repeated TX discovery pulses
@@ -161,7 +162,7 @@ if ($LASTEXITCODE -ne 0) { throw "Firmware verification failed." }
    including EN. Remove or individually insulate loose test wires. Refit
    the enclosure. With the gate isolated, reinstall the module in its Bus T4
    socket before restoring power. Never power it from both sources.
-5. Look for `Found controller at` or `Controller … online`. Add **BenGate**
+5. Look for `Found controller at` or `Controller … online`. Add **Nice Gate**
    through the Home Assistant ESPHome integration with the API key from
    `secrets.yaml`. Check **Gate controller connected**. Verify feedback against the
    actual gate before issuing movement commands. Keep the travel area clear
@@ -170,13 +171,15 @@ if ($LASTEXITCODE -ne 0) { throw "Firmware verification failed." }
 ## Wireless updates
 
 For an installation already running this configuration, keep the same API
-key. Run these commands from the repository root. The ESPHome client chooses
+key, device name and configuration file. Replace the example hostname below
+with your device's existing hostname. Run these commands from the repository root. The ESPHome client chooses
 the OTA image. IO0 and EN need no changes.
 
 ```powershell
-.\.venv\Scripts\esphome.exe compile nice-wifi.yaml
+$config = "nice-wifi.yaml"  # Use your installed configuration.
+.\.venv\Scripts\esphome.exe compile $config
 if ($LASTEXITCODE -ne 0) { throw "Build failed" }
-.\.venv\Scripts\esphome.exe upload nice-wifi.yaml --device bengate.local
+.\.venv\Scripts\esphome.exe upload $config --device nice-gate.local
 ```
 
 ## Troubleshooting
