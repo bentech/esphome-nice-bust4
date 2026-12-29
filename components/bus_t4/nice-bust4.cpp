@@ -1,909 +1,420 @@
 #include "nice-bust4.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "esphome/core/alloc_helpers.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
-#include "esphome/core/log.h"
-#include "esphome/core/helpers.h"
 
-namespace esphome {
-namespace bus_t4 {
-
-static const char *TAG = "bus_t4.cover";
-
+namespace esphome::bus_t4 {
 using namespace esphome::cover;
 
+static const char *const TAG = "bus_t4.cover";
+static constexpr uint32_t DISCOVERY_MS = 10000;
+static constexpr uint32_t POSITION_MS = 500;
+static constexpr uint32_t BUS_IDLE_MS = 100;
+static constexpr size_t MAX_PENDING = 32;
+
 CoverTraits NiceBusT4::get_traits() {
-  auto traits = CoverTraits();
+  CoverTraits traits;
   traits.set_supports_position(true);
   traits.set_supports_stop(true);
   return traits;
 }
 
-/*
-  command dumps overview
-
-  SBS               55 0c 00 ff 00 66 01 05 9D 01 82 01 64 E6 0c
-  STOP              55 0c 00 ff 00 66 01 05 9D 01 82 02 64 E5 0c
-  OPEN              55 0c 00 ff 00 66 01 05 9D 01 82 03 00 80 0c
-  CLOSE             55 0c 00 ff 00 66 01 05 9D 01 82 04 64 E3 0c
-  PARENTAL OPEN 1   55 0c 00 ff 00 66 01 05 9D 01 82 05 64 E2 0c
-  PARENTAL OPEN 2   55 0c 00 ff 00 66 01 05 9D 01 82 06 64 E1 0c
-
-
-
-*/
-
-void NiceBusT4::control(const CoverCall &call) {
-  position_hook_type = IGNORE;
-  if (call.get_stop()) {
-    send_cmd(STOP);
-
-  } else if (call.get_position().has_value()) {
-    float newpos = *call.get_position();
-    if (newpos != position) {
-      if (newpos == COVER_OPEN) {
-        if (current_operation != COVER_OPERATION_OPENING) send_cmd(OPEN);
-
-      } else if (newpos == COVER_CLOSED) {
-        if (current_operation != COVER_OPERATION_CLOSING) send_cmd(CLOSE);
-
-      } else { // Arbitrary position
-        position_hook_value = (_pos_opn - _pos_cls) * newpos + _pos_cls;
-        ESP_LOGI(TAG, "Required actuator position: %d", position_hook_value);
-        if (position_hook_value > _pos_usl) {
-          position_hook_type = STOP_UP;
-          if (current_operation != COVER_OPERATION_OPENING) send_cmd(OPEN);
-        } else {
-          position_hook_type = STOP_DOWN;
-          if (current_operation != COVER_OPERATION_CLOSING) send_cmd(CLOSE);
-        }
-      }
-    }
-  }
+void NiceBusT4::setup() {
+  last_discovery_ = last_activity_ = millis();
+  discover_();
 }
 
-void NiceBusT4::setup() {
-
-
-  this->current_operation = COVER_OPERATION_IDLE;
+void NiceBusT4::dump_config() {
+  LOG_COVER("", "Nice Bus T4", this);
+  ESP_LOGCONFIG(TAG, "  Gateway address: %04X", gateway_);
+  if (controller_)
+    ESP_LOGCONFIG(TAG, "  Controller address: %04X", *controller_);
+  else
+    ESP_LOGCONFIG(TAG, "  Waiting for a controller");
 }
 
 void NiceBusT4::loop() {
+  const uint32_t now = millis();
+  if (now - last_activity_ >= BUS_IDLE_MS) reader_.reset();
 
-    if ((millis() - this->last_update_) > 10000) {    // every 10 seconds
-// If the drive is not detected the first time, we will try again later.
-        std::vector<uint8_t> unknown = {0x55, 0x55};
-        if (this->init_ok == false) {
-          this->tx_buffer_.push(gen_inf_cmd(0x00, 0xff, FOR_ALL, WHO, GET, 0x00));
-          this->tx_buffer_.push(gen_inf_cmd(0x00, 0xff, FOR_ALL, PRD, GET, 0x00)); //product request
-        }
-        
-        else if (this->class_gate_ == 0x55) {
-		init_device(this->addr_to[0], this->addr_to[1], 0x04);  
-	//        this->tx_buffer_.push(gen_inf_cmd(0x00, 0xff, FOR_ALL, WHO, GET, 0x00));
-        //        this->tx_buffer_.push(gen_inf_cmd(0x00, 0xff, FOR_ALL, PRD, GET, 0x00)); //product request
-	}
-        else if (this->manufacturer_ == unknown)  {
-                init_device(this->addr_to[0], this->addr_to[1], 0x04);  
-        //        this->tx_buffer_.push(gen_inf_cmd(0x00, 0xff, FOR_ALL, WHO, GET, 0x00));
-        //        this->tx_buffer_.push(gen_inf_cmd(0x00, 0xff, FOR_ALL, PRD, GET, 0x00)); //product request
-		
-        }
-        this->last_update_ = millis();
-    }  // if  every minute
-
-	
-  // allow sending every 100 ms
-    uint32_t now = millis();
-  if (now - this->last_uart_byte_ > 100) {
-    this->ready_to_tx_ = true;
-    this->last_uart_byte_ = now;
-  } 
-
-
-  while (this->parent_->available() > 0) {
-    uint8_t c = this->read();                // read byte
-    this->handle_char_(c);                                     // send byte for processing
-    this->last_uart_byte_ = now;
-  } //while
-
-  if (this->ready_to_tx_) {   // if it's okay to send
-    if (!this->tx_buffer_.empty()) {  // if there's anything to send
-      this->send_array_cmd(this->tx_buffer_.front()); // send the first team in line
-      this->tx_buffer_.pop();
-      this->ready_to_tx_ = false;
+  uint8_t byte;
+  while (available() && read_byte(&byte)) {
+    last_activity_ = now;
+    if (reader_.push(byte)) {
+      handle_frame_(reader_.frame());
+      reader_.reset();
     }
   }
 
-  // Polling of the current actuator position
-  if (!is_robus) {
-  
-  now = millis();
-  if (init_ok && (current_operation != COVER_OPERATION_IDLE) && (now - last_position_time > POSITION_UPDATE_INTERVAL)) {
-  	last_position_time = now;
-    request_position();
-  } 
-  } // not robus
+  if (now - last_discovery_ >= DISCOVERY_MS) {
+    last_discovery_ = now;
+    if (pending_.empty() && (!controller_ || !drive_type_ || drive_info_.manufacturer.empty())) discover_();
+  }
+  if (controller_ && !robus_ && current_operation != COVER_OPERATION_IDLE && now - last_position_ >= POSITION_MS &&
+      pending_.empty()) {
+    request_position_();
+  }
 
-} //loop
-
-
-void NiceBusT4::handle_char_(uint8_t c) {
-  this->rx_message_.push_back(c);                      // throw a byte at the end of the received message
-  if (!this->validate_message_()) {                    // check the resulting message
-    this->rx_message_.clear();                         // If the check fails, the message is garbage and should be deleted.
+  if (!pending_.empty() && now - last_activity_ >= BUS_IDLE_MS) {
+    transmit_(pending_.front());
+    pending_.pop_front();
+    last_activity_ = millis();
   }
 }
 
-
-bool NiceBusT4::validate_message_() {                    // message validation
-  uint32_t at = this->rx_message_.size() - 1;       // number of the last byte received
-  uint8_t *data = &this->rx_message_[0];               // pointer to the first byte of the message
-  uint8_t new_byte = data[at];                      // last byte received
-
-  // Byte 0: HEADER1 (всегда 0x00)
-  if (at == 0)
-    return new_byte == 0x00;
-  // Byte 1: HEADER2 (всегда 0x55)
-  if (at == 1)
-    return new_byte == START_CODE;
-
-  // Byte 2: packet_size - number of bytes further + 1
-  // Verification is not carried out
-
-  if (at == 2)
-    return true;
-  uint8_t packet_size = data[2];
-  uint8_t length = (packet_size + 3); // the length of the expected message is clear
-
-
-  // Byte 3: Series (row) to whom package
-  // Verification is not carried out
-  //  uint8_t command = data[3];
-  if (at == 3)
-    return true;
-
-  // Byte 4: Address to whom the package
-  // Byte 5: Series (row) from whom the package is from
-  // Byte 6: The address from whom the package is from
-  // Byte 7: CMD or INF message type
-  // Byte 8: The number of bytes next minus the two CRC bytes at the end.
-
-  if (at <= 8)
-    // There is no verification
-    return true;
-
-  uint8_t crc1 = (data[3] ^ data[4] ^ data[5] ^ data[6] ^ data[7] ^ data[8]);
-
-  // Byte 9: crc1 = XOR (Byte 3 : Byte 8) XOR of the previous six bytes
-  if (at == 9)
-    if (data[9] != crc1) {
-      ESP_LOGW(TAG, "Received invalid message checksum 1 %02X!=%02X", data[9], crc1);
-      return false;
-    }
-  // Byte 10:
-  // ...
-
-  // waiting for all the package data to come in.
-  if (at  < length)
-    return true;
-
-  // calculate crc2
-  uint8_t crc2 = data[10];
-  for (uint8_t i = 11; i < length - 1; i++) {
-    crc2 = (crc2 ^ data[i]);
+void NiceBusT4::enqueue_(Bytes frame) {
+  if (frame.empty() || pending_.size() >= MAX_PENDING) {
+    ESP_LOGW(TAG, "Cannot queue frame (invalid size or queue full)");
+    return;
   }
+  pending_.push_back(std::move(frame));
+}
 
-  if (data[length - 1] != crc2 ) {
-    ESP_LOGW(TAG, "Received invalid message checksum 2 %02X!=%02X", data[length - 1], crc2);
-    return false;
+void NiceBusT4::transmit_(const Bytes &frame) {
+  // Hold TX low for ten bit periods and high for one before the start byte.
+  // The UART stays at 19200 baud in both directions.
+  const auto result = flush();
+  if (result == uart::UARTFlushResult::UART_FLUSH_RESULT_FAILED ||
+      result == uart::UARTFlushResult::UART_FLUSH_RESULT_TIMEOUT || !parent_->set_tx_break(true)) {
+    ESP_LOGE(TAG, "Cannot start UART break");
+    return;
   }
-
-  // Byte Last: packet_size
-  //  if (at  ==  length) {
-  if (data[length] != packet_size ) {
-    ESP_LOGW(TAG, "Received invalid message size %02X!=%02X", data[length], packet_size);
-    return false;
+  delayMicroseconds(521);
+  if (!parent_->set_tx_break(false)) {
+    ESP_LOGE(TAG, "Cannot release UART break");
+    mark_failed();
+    return;
   }
+  delayMicroseconds(52);
+  write_array(frame);
+  ESP_LOGD(TAG, "TX %s", format_hex_pretty(frame).c_str());
+}
 
-  // If it reached here - the correct message has been received and is in the rx_message_ buffer
-
-  // Delete 0x00 at the beginning of the message
-  rx_message_.erase(rx_message_.begin());
-
-  // to log the packet
-  std::string pretty_cmd = format_hex_pretty(rx_message_);
-  ESP_LOGI(TAG,  "Packet received: %S ", pretty_cmd.c_str() );
-
-  // we're doing something about the message here
-  parse_status_packet(rx_message_);
-
-
-
-  // return false to reset the rx buffer to zero
+bool NiceBusT4::require_controller_() const {
+  if (controller_) return true;
+  ESP_LOGW(TAG, "Ignoring command until a controller is discovered");
   return false;
-
 }
 
+void NiceBusT4::send_cmd(uint8_t command) {
+  if (!require_controller_()) return;
+  target_.reset();
+  // Never leave a queued movement waiting behind a stop.
+  if (command == STOP) pending_.clear();
+  enqueue_(control_frame(*controller_, gateway_, command));
+}
 
-// parse the received packets
-void NiceBusT4::parse_status_packet (const std::vector<uint8_t> &data) {
-  if ((data[1] == 0x0d) && (data[13] == 0xFD)) { // mistake
-    ESP_LOGE(TAG,  "The command is not available for this device" );
+void NiceBusT4::control(const CoverCall &call) {
+  if (call.get_stop()) {
+    send_cmd(STOP);
+    return;
+  }
+  if (!call.get_position() || !require_controller_()) return;
+
+  const float goal = *call.get_position();
+  target_.reset();
+  if (goal == COVER_OPEN || goal == COVER_CLOSED) {
+    const bool opening = goal == COVER_OPEN;
+    if (current_operation != (opening ? COVER_OPERATION_OPENING : COVER_OPERATION_CLOSING) &&
+        (current_operation != COVER_OPERATION_IDLE || published_position_ != goal))
+      send_cmd(opening ? OPEN : CLOSE);
+    return;
   }
 
-  if (((data[11] == GET - 0x80) || (data[11] == GET - 0x81)) && (data[13] == NOERR)) { // if evt
-  //  ESP_LOGD(TAG, "An EVT packet of data has been received. Last cell %d ", data[12]);
-    std::vector<uint8_t> vec_data(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-    std::string str(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-    ESP_LOGI(TAG,  "Data string: %S ", str.c_str() );
-    std::string pretty_data = format_hex_pretty(vec_data);
-    ESP_LOGI(TAG,  "HEX data %S ", pretty_data.c_str() );
-    // EVT data packet received, let's start parsing it
+  if (!encoder_ || open_position_ == closed_position_) {
+    ESP_LOGW(TAG, "Cannot move to a percentage without encoder feedback");
+    request_position_();
+    return;
+  }
+  if (goal == position) {
+    if (current_operation != COVER_OPERATION_IDLE) send_cmd(STOP);
+    return;
+  }
+  target_direction_ = goal > position ? COVER_OPERATION_OPENING : COVER_OPERATION_CLOSING;
+  if (current_operation != target_direction_) send_cmd(target_direction_ == COVER_OPERATION_OPENING ? OPEN : CLOSE);
+  target_ = goal;
+}
 
-    if ((data[6] == INF) && (data[9] == FOR_CU)  && (data[11] == GET - 0x80) && (data[13] == NOERR)) { // I am interested in completed responses to GET requests that come without errors from the drive
-      ESP_LOGI(TAG,  "Response received %X ", data[10] );
-      switch (data[10]) { // cmd_submnu
-        case TYPE_M:
-          //           ESP_LOGI(TAG,  "Gate type %X",  data[14]);
-          switch (data[14]) { //14
-            case SLIDING:
-              this->class_gate_ = SLIDING;
-              //        ESP_LOGD(TAG, "Gate type: Sliding %#X ", data[14]);
-              break;
-            case SECTIONAL:
-              this->class_gate_ = SECTIONAL;
-              //        ESP_LOGD(TAG, "Gate type: Sectional %#X ", data[14]);
-              break;
-            case SWING:
-              this->class_gate_ = SWING;
-              //        ESP_LOGD(TAG, "Gate type: Swinging %#X ", data[14]);
-              break;
-            case BARRIER:
-              this->class_gate_ = BARRIER;
-              //        ESP_LOGD(TAG, "Gate type: Barrier %#X ", data[14]);
-              break;
-            case UPANDOVER:
-              this->class_gate_ = UPANDOVER;
-              //        ESP_LOGD(TAG, "Gate type: Lift-and-turn %#X ", data[14]);
-              break;
-          }  // switch 14
-          break; //  TYPE_M
-        case INF_IO: // response to a request for the position of the sliding gate limit switch
-          switch (data[16]) { //16
-            case 0x00:
-              ESP_LOGI(TAG, "  The fuse didn't work ");
-              break; // 0x00
-            case 0x01:
-              ESP_LOGI(TAG, "  Closing limit switch ");
-              this->position = COVER_CLOSED;
-              break; //  0x01
-            case 0x02:
-              ESP_LOGI(TAG, "  Release lever ");
-              this->position = COVER_OPEN;
-              break; // 0x02
+void NiceBusT4::send_raw_cmd(const std::string &text) {
+  auto frame = parse_hex(text);
+  if (!valid_frame(frame)) {
+    ESP_LOGW(TAG, "Invalid raw frame. Check hex bytes, lengths and checksums");
+    return;
+  }
+  enqueue_(std::move(frame));
+}
 
-          }  // switch 16
-          this->publish_state_if_changed();  // publish the status
+void NiceBusT4::send_inf_cmd(const std::string &to, const std::string &device, const std::string &field,
+                             const std::string &operation, const std::string &offset, bool has_data,
+                             const std::string &data) {
+  const auto address = parse_hex(to, 2);
+  const auto group = parse_hex(device, 1);
+  const auto key = parse_hex(field, 1);
+  const auto op = parse_hex(operation, 1);
+  const auto next = parse_hex(offset, 1);
+  const auto payload = has_data ? parse_hex(data, MAX_PAYLOAD) : Bytes{};
+  if (address.size() != 2 || group.empty() || key.empty() || op.empty() || next.empty() ||
+      (has_data && payload.empty())) {
+    ESP_LOGW(TAG, "Invalid information request");
+    return;
+  }
+  enqueue_(info_frame(read_word(address.data()), gateway_, group[0], key[0], op[0], next[0], payload));
+}
 
-          break; //  INF_IO
+void NiceBusT4::set_mcu(const std::string &field, const std::string &data) {
+  if (!require_controller_()) return;
+  const auto key = parse_hex(field, 1);
+  const auto payload = parse_hex(data, MAX_PAYLOAD);
+  if (key.empty() || payload.empty()) {
+    ESP_LOGW(TAG, "Invalid controller setting");
+    return;
+  }
+  enqueue_(info_frame(*controller_, gateway_, FOR_CU, key[0], SET, 0, payload));
+}
 
+void NiceBusT4::set_auto_close(bool enabled) {
+  if (!require_controller_()) return;
+  // Preserve the original switch's paired automatic and photocell settings.
+  for (auto field : {AUTOCLS, PH_CLS_ON})
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, field, SET, 0, {uint8_t(enabled)}));
+  for (auto field : {AUTOCLS, PH_CLS_ON}) enqueue_(info_frame(*controller_, gateway_, FOR_CU, field, GET));
+}
 
-        //position of maximum encoder opening, opening, closing
+void NiceBusT4::request_inputs() {
+  if (require_controller_()) enqueue_(info_frame(*controller_, gateway_, FOR_CU, DIAG_BB, GET));
+}
 
-        case MAX_OPN:
-          if (is_walky) {
-            this->_max_opn = data[15];
-            this->_pos_opn = data[15];
-          }
-          else {  
-            this->_max_opn = (data[14] << 8) + data[15];
-          }
-          ESP_LOGI(TAG, "Maximum encoder position: %d", this->_max_opn);
-          break;
+void NiceBusT4::discover_() {
+  if (!controller_) {
+    ESP_LOGD(TAG, "Looking for Bus T4 devices");
+    enqueue_(info_frame(BROADCAST, gateway_, FOR_ALL, WHO, GET));
+    enqueue_(info_frame(BROADCAST, gateway_, FOR_ALL, PRD, GET));
+    return;
+  }
+  request_details_(*controller_);
+  for (auto field : {TYPE_M, POS_MAX, POS_MIN, INF_STATUS, AUTOCLS, PH_CLS_ON, ALW_CLS_ON})
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, field, GET));
+  enqueue_(info_frame(*controller_, gateway_, FOR_CU, MAX_OPN, GET, 0, walky_ ? Bytes{1} : Bytes{}));
+  request_position_();
+}
 
-        case POS_MIN:
-          this->_pos_cls = (data[14] << 8) + data[15];
-          ESP_LOGI(TAG, "Closed gate position: %d", this->_pos_cls);
-          break;
+void NiceBusT4::request_details_(uint16_t address) {
+  for (auto field : {MAN, PRD, HWR, FRM, DSC}) enqueue_(info_frame(address, gateway_, FOR_ALL, field, GET));
+}
 
-        case POS_MAX:
-          if (((data[14] << 8) + data[15])>0x00) { // if the actuator response contains data on the opening position
-          this->_pos_opn = (data[14] << 8) + data[15];}
-          ESP_LOGI(TAG, "Open gate position: %d", this->_pos_opn);
-          break;
+void NiceBusT4::request_position_() {
+  if (!controller_) return;
+  last_position_ = millis();
+  enqueue_(info_frame(*controller_, gateway_, FOR_CU, CUR_POS, GET, 0, walky_ ? Bytes{1} : Bytes{}));
+}
 
-        case CUR_POS:
-          if (is_walky)
-            update_position(data[15]);
-          else
-            update_position((data[14] << 8) + data[15]);
-          break;
+void NiceBusT4::handle_frame_(const Bytes &frame) {
+  ESP_LOGD(TAG, "RX %s", format_hex_pretty(frame).c_str());
+  const auto source = read_word(&frame[4]);
+  if (source == gateway_ || frame.size() < 16) return;  // Local echo or a command without a response body.
 
-        case INF_STATUS:
-          switch (data[14]) {
-            case OPENED:
-              ESP_LOGI(TAG, "  The gate is open");
-              this->current_operation = COVER_OPERATION_IDLE;
-              this->position = COVER_OPEN;
-              break;
-            case CLOSED:
-              ESP_LOGI(TAG, "  The gate is closed");
-              this->current_operation = COVER_OPERATION_IDLE;
-              this->position = COVER_CLOSED;
-              break;
-            case 0x01:
-              ESP_LOGI(TAG, "  The gate's stopped");
-              this->current_operation = COVER_OPERATION_IDLE;
-              request_position();
-              break;
-            case 0x00:
-              ESP_LOGI(TAG, "  The status of the gate is unknown");
-              this->current_operation = COVER_OPERATION_IDLE;
-              request_position();
-              break;
-             case 0x0b:
-              ESP_LOGI(TAG, "  The search for provisions has been made");
-              this->current_operation = COVER_OPERATION_IDLE;
-              request_position();
-              break;
-              case STA_OPENING:
-              ESP_LOGI(TAG, "  It's opening");
-              this->current_operation = COVER_OPERATION_OPENING;
-              break;
-              case STA_CLOSING:
-              ESP_LOGI(TAG, "  Closing in progress");
-              this->current_operation = COVER_OPERATION_CLOSING;
-              break;
-          }  // switch
-          this->publish_state_if_changed();  // публикуем состояние
-          break;
+  const uint8_t device = frame[9];
+  const uint8_t field = frame[10];
+  const uint8_t code = frame[11];
+  if (frame[6] == INF && (code == GET - 0x80 || code == GET - 0x81 || code == SET - 0x80)) {
+    if (frame[13] != NOERR) {
+      ESP_LOGW(TAG, "Device %04X returned error %02X for field %02X", source, frame[13], field);
+      return;
+    }
+    if (code == GET - 0x81) {
+      // Continue a paginated query at the offset returned by the device.
+      if (read_word(&frame[2]) == gateway_ && frame[12] != 0)
+        enqueue_(info_frame(source, gateway_, device, field, GET, frame[12]));
+      return;
+    }
+    if (code == SET - 0x80) {
+      if (source == controller_ && device == FOR_CU && (field == AUTOCLS || field == PH_CLS_ON || field == ALW_CLS_ON))
+        enqueue_(info_frame(source, gateway_, FOR_CU, field, GET));
+      return;
+    }
+    if (frame.size() == 16) return;
+    const Bytes data(frame.begin() + 14, frame.end() - 2);
+    if (device == FOR_ALL)
+      handle_identity_(source, field, data);
+    else if (device == FOR_CU && source == controller_)
+      handle_setting_(field, data);
+    return;
+  }
 
-          //      default: // cmd_mnu
-        case AUTOCLS:
-          this->autocls_flag = data[14];
-	  ESP_LOGCONFIG(TAG, "  Auto-closing - L1: %S ", autocls_flag ? "Yes" : "No");	
-          break;
-          
-        case PH_CLS_ON:
-          this->photocls_flag = data[14];
-          break;  
-          
-        case ALW_CLS_ON:
-          this->alwayscls_flag = data[14];
-          break;  
-          
-      } // switch cmd_submnu
-    } // if completed responses to GET requests that came without errors from the drive
+  if (device == FOR_OXI && source == receiver_ && frame[13] == NOERR) {
+    if (field == 0x26 && code == 0x41 && frame.size() >= 20)
+      ESP_LOGD(TAG, "Remote button %u, ID %X%02X%02X%02X", frame[14] >> 4, frame[14] & 0x0F, frame[15], frame[16],
+               frame[17]);
+    if (field == 0x25 && code == 0x01 && frame.size() >= 25)
+      ESP_LOGD(TAG, "Remote entry %02X%02X%02X%02X, button %u", frame[19], frame[18], frame[17], frame[16],
+               frame[21] + 1);
+    return;
+  }
 
-     if ((data[6] == INF) &&  (data[11] == GET - 0x81) && (data[13] == NOERR)) { // are interested in incomplete responses to GET requests that arrive without errors from all the
-	ESP_LOGI(TAG,  "Received incomplete response to request %X, continued at offset %X", data[10], data[12] );
-	     // repeat the command with a new offset
-	tx_buffer_.push(gen_inf_cmd(data[4], data[5], data[9], data[10], GET, data[12]));
-     
-     } // Incomplete responses to GET requests that arrive without errors from the drive
+  if (source != controller_ || device != FOR_CU || frame.size() < 17 || frame[14] != NOERR) return;
+  if (field == RUN - 0x80 || field == STA - 0x80) {
+    handle_motion_(code);
+    if (field == STA - 0x80 && code != OPENED && code != CLOSED)
+      update_position_(read_word(&frame[12]));
+    else
+      publish_if_changed_();
+  }
+}
 
-	  
-    
-    if ((data[6] == INF) && (data[9] == FOR_CU)  && (data[11] == SET - 0x80) && (data[13] == NOERR)) { // I am interested in responses to SET requests that have been received without errors from the drive    
-      switch (data[10]) { // cmd_submnu
-        case AUTOCLS:
-          tx_buffer_.push(gen_inf_cmd(FOR_CU, AUTOCLS, GET)); // Auto-closing
-          break;
-          
-        case PH_CLS_ON:
-          tx_buffer_.push(gen_inf_cmd(FOR_CU, PH_CLS_ON, GET)); // Close after Photo
-          break;  
-          
-        case ALW_CLS_ON:
-          tx_buffer_.push(gen_inf_cmd(FOR_CU, ALW_CLS_ON, GET)); // Always close
-          break;  
-      }// switch cmd_submnu
-    }// if responses to SET requests received without errors from the drive
-
-    if ((data[6] == INF) && (data[9] == FOR_ALL)  && ((data[11] == GET - 0x80) || (data[11] == GET - 0x81)) && (data[13] == NOERR)) { // interested in FOR_ALL responses to GET requests that arrive without errors
-
-      switch (data[10]) {
-        case MAN:
-          //       ESP_LOGCONFIG(TAG, "  Manufacturer: %S ", str.c_str());
-          this->manufacturer_.assign(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-          break;
-        case PRD:
-          if ((this->addr_oxi[0] == data[4]) && (this->addr_oxi[1] == data[5])) { // if the packet from the receiver
-//            ESP_LOGCONFIG(TAG, "  Receiver: %S ", str.c_str());
-            this->oxi_product.assign(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-          } // if the packet from the receiver
-          else if ((this->addr_to[0] == data[4]) && (this->addr_to[1] == data[5])) { // if the packet is from the drive controller
-//            ESP_LOGCONFIG(TAG, "  Drive: %S ", str.c_str());
-            this->product_.assign(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-            std::vector<uint8_t> wla1 = {0x57,0x4C,0x41,0x31,0x00,0x06,0x57}; // to understand that the Walky drive
-            std::vector<uint8_t> ROBUSHSR10 = {0x52,0x4F,0x42,0x55,0x53,0x48,0x53,0x52,0x31,0x30,0x00}; // to understand that the ROBUSHSR10 actuator
-            if (this->product_ == wla1) { 
-              this->is_walky = true;
-         //     ESP_LOGCONFIG(TAG, "  WALKY drive!: %S ", str.c_str());
-                                        }
-            if (this->product_ == ROBUSHSR10) { 
-              this->is_robus = true;
-          //    ESP_LOGCONFIG(TAG, "  ROBUS drive!: %S ", str.c_str());
-                                        }		  
-		  
-          }
-          break;
-        case HWR:
-          if ((this->addr_oxi[0] == data[4]) && (this->addr_oxi[1] == data[5])) { // if the packet from the receiver
-            this->oxi_hardware.assign(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-          }
-          else if ((this->addr_to[0] == data[4]) && (this->addr_to[1] == data[5])) { // if the packet is from the drive controller         
-          this->hardware_.assign(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-          } //else
-          break;
-        case FRM:
-          if ((this->addr_oxi[0] == data[4]) && (this->addr_oxi[1] == data[5])) { // if the packet from the receiver
-            this->oxi_firmware.assign(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-          }
-          else if ((this->addr_to[0] == data[4]) && (this->addr_to[1] == data[5])) { // if the packet is from the drive controller       
-            this->firmware_.assign(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-          } //else
-          break;
-        case DSC:
-          if ((this->addr_oxi[0] == data[4]) && (this->addr_oxi[1] == data[5])) { // if the packet from the receiver
-            this->oxi_description.assign(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-          }
-          else if ((this->addr_to[0] == data[4]) && (this->addr_to[1] == data[5])) { // if the packet is from the drive controller          
-            this->description_.assign(this->rx_message_.begin() + 14, this->rx_message_.end() - 2);
-          } //else
-          break;
-        case WHO:
-          if (data[12] == 0x01) {
-            if (data[14] == 0x04) { // drive
-              this->addr_to[0] = data[4];
-              this->addr_to[1] = data[5];
-              this->init_ok = true;
-     //         init_device(data[4], data[5], data[14]);
-            }
-            else if (data[14] == 0x0A) { // receiver
-              this->addr_oxi[0] = data[4];
-              this->addr_oxi[1] = data[5];
-              init_device(data[4], data[5], data[14]);
-            }
-          }
-          break;
-      }  // switch
-
-    }  // if  FOR_ALL responses to GET requests that arrive without errors
-
-    if ((data[9] == 0x0A) &&  (data[10] == 0x25) &&  (data[11] == 0x01) &&  (data[12] == 0x0A) &&  (data[13] == NOERR)) { //  packets from the receiver with information about the list of remotes that have arrived without errors
-      ESP_LOGCONFIG(TAG, "Remote number: %X%X%X%X%X, command: %X, button: %X, mode: %X, press counter: %d", vec_data[5], vec_data[4], vec_data[3], vec_data[2], vec_data[8] / 0x10, vec_data[5] / 0x10, vec_data[7] + 0x01, vec_data[6]);
-    }  // if
-
-    if ((data[9] == 0x0A) &&  (data[10] == 0x26) &&  (data[11] == 0x41) &&  (data[12] == 0x08) &&  (data[13] == NOERR)) { //  пакеты от приемника с информацией о считанной кнопке пульта
-      ESP_LOGCONFIG(TAG, "Button %X, remote control number: %X%X%X%X%X%X", vec_data[0] / 0x10, vec_data[0] % 0x10, vec_data[1], vec_data[2], vec_data[3]);
-    }  // if
-
-  } //  if evt
-
-
-
-  //else if ((data[14] == NOERR) && (data[1] > 0x0d)) {  // otherwise Responce packet - acknowledgement of received command
-  else if (data[1] > 0x0d) {  // otherwise Responce packet - acknowledgement of received command
-    ESP_LOGD(TAG, "RSP package received");
-    std::vector<uint8_t> vec_data(this->rx_message_.begin() + 12, this->rx_message_.end() - 3);
-    std::string str(this->rx_message_.begin() + 12, this->rx_message_.end() - 3);
-    ESP_LOGI(TAG,  "Data string: %S ", str.c_str() );
-    std::string pretty_data = format_hex_pretty(vec_data);
-    ESP_LOGI(TAG,  "HEX data %S ", pretty_data.c_str() );
-    switch (data[9]) { // cmd_mnu
-      case FOR_CU:
-        ESP_LOGI(TAG, "Drive controller package");
-        switch (data[10] + 0x80) { // sub_inf_cmd
-          case RUN:
-            ESP_LOGI(TAG, "RUN submenu");
-			if (data[11] >= 0x80) {
-			  switch (data[11] - 0x80) {  // sub_run_cmd1
-			    case SBS:
-			      ESP_LOGI(TAG, "Command: Step by step");
-			      break;
-			    case STOP:
-			      ESP_LOGI(TAG, "Command: STOP");
-			      break;
-			    case OPEN:
-			      ESP_LOGI(TAG, "Command: OPEN");
-			      this->current_operation = COVER_OPERATION_OPENING;
-			      break;
-			    case CLOSE:
-			      ESP_LOGI(TAG, "Command: CLOSE");
-			      this->current_operation = COVER_OPERATION_CLOSING;
-			      break;
-			    case P_OPN1:
-			      ESP_LOGI(TAG, "Command: Partial opening 1");
-			      break;
-			    case STOPPED:
-			      ESP_LOGI(TAG, "Command: Stopped");
-			      this->current_operation = COVER_OPERATION_IDLE;
-			      request_position();
-			      break;
-			    case ENDTIME:
-			      ESP_LOGI(TAG, "Operation terminated due to timeout");
-			      this->current_operation = COVER_OPERATION_IDLE;
-			      request_position();
-			      break;
-			    default:
-			      ESP_LOGI(TAG, "Unknown team: %X", data[11]);
-			  }  // switch sub_run_cmd1
-			} else {
-			  switch (data[11]) {  // sub_run_cmd2
-			    case STA_OPENING:
-			      ESP_LOGI(TAG, "Operation: Opening");
-			      this->current_operation = COVER_OPERATION_OPENING;
-			      break;
-			    case STA_CLOSING:
-			      ESP_LOGI(TAG, "Operation: Closing");
-			      this->current_operation = COVER_OPERATION_CLOSING;
-			      break;
-			    case CLOSED:
-			      ESP_LOGI(TAG, "Operation: Closed");
-			      this->current_operation = COVER_OPERATION_IDLE;
-			      this->position = COVER_CLOSED;
-			      break;
-			    case OPENED:
-			      ESP_LOGI(TAG, "Operation: Open");
-			      this->current_operation = COVER_OPERATION_IDLE;
-			      this->position = COVER_OPEN;
-			      // calibrate opened position if the motor does not report max supported position (Road 400)
-                  if (this->_max_opn == 0) {
-                    this->_max_opn = this->_pos_opn = this->_pos_usl;
-                    ESP_LOGI(TAG, "Opened position calibrated");
-                  }
-			      break;
-			    case STOPPED:
-			      ESP_LOGI(TAG, "Operation: Stopped");
-			      this->current_operation = COVER_OPERATION_IDLE;
-			      request_position();
-			      break;
-			    case PART_OPENED:
-			      ESP_LOGI(TAG, "Operation: Partially open");
-			      this->current_operation = COVER_OPERATION_IDLE;
-			      request_position();
-			      break;
-			    default:
-			      ESP_LOGI(TAG, "Unknown operation: %X", data[11]);
-			  }  // switch sub_run_cmd2
-			}
-			this->publish_state_if_changed();  // publish the status
-            break; //RUN
-
-          case STA:
-            ESP_LOGI(TAG,  "Status in Motion submenu" );
-            switch (data[11]) { // sub_run_cmd2
-              case STA_OPENING:
-              case 0x83: // Road 400
-                ESP_LOGI(TAG, "Motion: Opening" );
-                this->current_operation = COVER_OPERATION_OPENING;
-                break;
-              case STA_CLOSING:
-              case 0x84: // Road 400
-                ESP_LOGI(TAG,  "Motion: Closing" );
-                this->current_operation = COVER_OPERATION_CLOSING;
-                break;
-              case CLOSED:
-                ESP_LOGI(TAG,  "Motion: Closed" );
-                this->current_operation = COVER_OPERATION_IDLE;
-                this->position = COVER_CLOSED;
-                break;
-              case OPENED:
-                ESP_LOGI(TAG, "Motion: Open");
-                this->current_operation = COVER_OPERATION_IDLE;
-                this->position = COVER_OPEN;
-                break;
-              case STOPPED:
-                ESP_LOGI(TAG, "Motion: Stopped");
-                this->current_operation = COVER_OPERATION_IDLE;
-                request_position();
-                break;
-              default: // sub_run_cmd2
-                ESP_LOGI(TAG,  "Motion: %X", data[11] );
-
-                
-            } // switch sub_run_cmd2
-
-            update_position((data[12] << 8) + data[13]);
-            break; //STA
-
-          default: // sub_inf_cmd
-            ESP_LOGI(TAG,  "Submenu %X", data[10] );
-        }  // switch sub_inf_cmd
-
-        break; // Drive controller package
-      case CONTROL:
-        ESP_LOGI(TAG,  "CONTROL package" );
-        break; // CONTROL
-      case FOR_ALL:
-        ESP_LOGI(TAG,  "Package for all" );
-        break; // FOR_ALL
-      case 0x0A:
-        ESP_LOGI(TAG,  "Receiver package" );
-        break; // receiver package
-      default: // cmd_mnu
-        ESP_LOGI(TAG,  "Menu %X", data[9] );
-    }  // switch  cmd_mnu
-
-
-  } // else
-
-  ////////////////////////////////////////////////////////////////////////////////////////
-} // function
-
-
-void NiceBusT4::dump_config() {    //  add to the log information about the connected controller
-  ESP_LOGCONFIG(TAG, "  Bus T4 Cover");
-  /*ESP_LOGCONFIG(TAG, "  Address: 0x%02X%02X", *this->header_[1], *this->header_[2]);*/
-  switch (this->class_gate_) {
-    case SLIDING:
-      ESP_LOGCONFIG(TAG, "  Type: Sliding gate");
+void NiceBusT4::handle_identity_(uint16_t source, uint8_t field, const Bytes &data) {
+  if (field == WHO) {
+    if (data[0] == FOR_CU && !controller_) {
+      controller_ = source;
+      ESP_LOGI(TAG, "Found controller at %04X", source);
+      discover_();
+    } else if (data[0] == FOR_OXI && !receiver_) {
+      receiver_ = source;
+      ESP_LOGI(TAG, "Found OXI receiver at %04X", source);
+      request_details_(source);
+    }
+    return;
+  }
+  if (source != controller_ && source != receiver_) return;
+  auto &info = source == controller_ ? drive_info_ : receiver_info_;
+  const std::string text(data.begin(), data.end());
+  switch (field) {
+    case MAN:
+      info.manufacturer = text;
       break;
-    case SECTIONAL:
-      ESP_LOGCONFIG(TAG, "  Type: Sectional gate");
+    case PRD:
+      info.product = text;
+      if (source == controller_) {
+        const bool was_walky = walky_;
+        walky_ = text.compare(0, 4, "WLA1") == 0;
+        robus_ = text.compare(0, 10, "ROBUSHSR10") == 0;
+        if (walky_ && !was_walky) {
+          enqueue_(info_frame(source, gateway_, FOR_CU, MAX_OPN, GET, 0, {1}));
+          request_position_();
+        }
+      }
       break;
-    case SWING:
-      ESP_LOGCONFIG(TAG, "  Type: Swing gate");
+    case HWR:
+      info.hardware = text;
       break;
-    case BARRIER:
-      ESP_LOGCONFIG(TAG, "  Type: Barrier");
+    case FRM:
+      info.firmware = text;
       break;
-    case UPANDOVER:
-      ESP_LOGCONFIG(TAG, "  Type: Lift and swing gate");
+    case DSC:
+      info.description = text;
       break;
     default:
-      ESP_LOGCONFIG(TAG, "  Type: Unknown gate, 0x%02X", this->class_gate_);
-  } // switch
-
-
-  ESP_LOGCONFIG(TAG, "  Maximum encoder or timer position: %d", this->_max_opn);
-  ESP_LOGCONFIG(TAG, "  Open goal position: %d", this->_pos_opn);
-  ESP_LOGCONFIG(TAG, "  Closed gate position: %d", this->_pos_cls);
-
-  std::string manuf_str(this->manufacturer_.begin(), this->manufacturer_.end());
-  ESP_LOGCONFIG(TAG, "  Manufacturer: %S ", manuf_str.c_str());
-
-  std::string prod_str(this->product_.begin(), this->product_.end());
-  ESP_LOGCONFIG(TAG, "  Drive: %S ", prod_str.c_str());
-
-  std::string hard_str(this->hardware_.begin(), this->hardware_.end());
-  ESP_LOGCONFIG(TAG, "  Drive hardware: %S ", hard_str.c_str());
-
-  std::string firm_str(this->firmware_.begin(), this->firmware_.end());
-  ESP_LOGCONFIG(TAG, "  Drive firmware: %S ", firm_str.c_str());
-  
-  std::string dsc_str(this->description_.begin(), this->description_.end());
-  ESP_LOGCONFIG(TAG, "  Drive description: %S ", dsc_str.c_str());
-
-
-  ESP_LOGCONFIG(TAG, "  Address gateway: 0x%02X%02X", addr_from[0], addr_from[1]);
-  ESP_LOGCONFIG(TAG, "  Drive address: 0x%02X%02X", addr_to[0], addr_to[1]);
-  ESP_LOGCONFIG(TAG, "  Receiver address: 0x%02X%02X", addr_oxi[0], addr_oxi[1]);
-  
-  std::string oxi_prod_str(this->oxi_product.begin(), this->oxi_product.end());
-  ESP_LOGCONFIG(TAG, "  Receiver: %S ", oxi_prod_str.c_str());
-  
-  std::string oxi_hard_str(this->oxi_hardware.begin(), this->oxi_hardware.end());
-  ESP_LOGCONFIG(TAG, "  Receiver hardware: %S ", oxi_hard_str.c_str());
-
-  std::string oxi_firm_str(this->oxi_firmware.begin(), this->oxi_firmware.end());
-  ESP_LOGCONFIG(TAG, "  Receiver firmware: %S ", oxi_firm_str.c_str());
-  
-  std::string oxi_dsc_str(this->oxi_description.begin(), this->oxi_description.end());
-  ESP_LOGCONFIG(TAG, "  Receiver description: %S ", oxi_dsc_str.c_str());
- 
-  ESP_LOGCONFIG(TAG, "  Auto-closing - L1: %S ", autocls_flag ? "Yes" : "No");
-  ESP_LOGCONFIG(TAG, "  Close up after the photo - L2: %S ", photocls_flag ? "Yes" : "No");
-  ESP_LOGCONFIG(TAG, "  Always close - L3: %S ", alwayscls_flag ? "Yes" : "No");
-  
-}
-
-
-
-
-//management team building
-std::vector<uint8_t> NiceBusT4::gen_control_cmd(const uint8_t control_cmd) {
-  std::vector<uint8_t> frame = {this->addr_to[0], this->addr_to[1], this->addr_from[0], this->addr_from[1]}; // header
-  frame.push_back(CMD);  // 0x01
-  frame.push_back(0x05);
-  uint8_t crc1 = (frame[0] ^ frame[1] ^ frame[2] ^ frame[3] ^ frame[4] ^ frame[5]);
-  frame.push_back(crc1);
-  frame.push_back(CONTROL);
-  frame.push_back(RUN);
-  frame.push_back(control_cmd);
-  frame.push_back(0x64); // OFFSET CMD, DPRO924 refused to work with 0x00, although other drives responded to commands
-  uint8_t crc2 = (frame[7] ^ frame[8] ^ frame[9] ^ frame[10]);
-  frame.push_back(crc2);
-  uint8_t f_size = frame.size();
-  frame.push_back(f_size);
-  frame.insert(frame.begin(), f_size);
-  frame.insert(frame.begin(), START_CODE);
-
-  // to output the command to the log
-  //  std::string pretty_cmd = format_hex_pretty(frame);
-  //  ESP_LOGI(TAG,  "A team has been formed: %S ", pretty_cmd.c_str() );
-
-  return frame;
-}
-
-// INF command generation with and without data
-std::vector<uint8_t> NiceBusT4::gen_inf_cmd(const uint8_t to_addr1, const uint8_t to_addr2, const uint8_t whose, const uint8_t inf_cmd, const uint8_t run_cmd, const uint8_t next_data, const std::vector<uint8_t> &data, size_t len) {
-  std::vector<uint8_t> frame = {to_addr1, to_addr2, this->addr_from[0], this->addr_from[1]}; // header
-  frame.push_back(INF);  // 0x08 mes_type
-  frame.push_back(0x06 + len); // mes_size
-  uint8_t crc1 = (frame[0] ^ frame[1] ^ frame[2] ^ frame[3] ^ frame[4] ^ frame[5]);
-  frame.push_back(crc1);
-  frame.push_back(whose);
-  frame.push_back(inf_cmd);
-  frame.push_back(run_cmd);
-  frame.push_back(next_data); // next_data
-  frame.push_back(len);
-  if (len > 0) {
-    frame.insert(frame.end(), data.begin(), data.end()); // data block
+      return;
   }
-  uint8_t crc2 = frame[7];
-  for (size_t i = 8; i < 12 + len; i++) {
-    crc2 = crc2 ^ frame[i];
-  }
-  frame.push_back(crc2);
-  uint8_t f_size = frame.size();
-  frame.push_back(f_size);
-  frame.insert(frame.begin(), f_size);
-  frame.insert(frame.begin(), START_CODE);
-
-  // to output the command to the log
-  //  std::string pretty_cmd = format_hex_pretty(frame);
-  //  ESP_LOGI(TAG,  "INF package generated: %S ", pretty_cmd.c_str() );
-
-  return frame;
-
+  ESP_LOGD(TAG, "Device %04X, field %02X: %s", source, field, text.c_str());
 }
 
-
-void NiceBusT4::send_raw_cmd(std::string data) {
-
-  std::vector < uint8_t > v_cmd = raw_cmd_prepare (data);
-  send_array_cmd (&v_cmd[0], v_cmd.size());
-
-}
-
-
-//  Here we need to add a check for incorrect data from the user
-std::vector<uint8_t> NiceBusT4::raw_cmd_prepare (std::string data) { // preparation of user-entered data to be able to send
-// delete everything except hexadecimal letters and numbers.
-data.erase(remove_if(data.begin(), data.end(), [](const unsigned char ch) {
-    return (!(isxdigit(ch)) );
-  }), data.end()); 
-
-  //assert (data.size () % 2 == 0); // parity check
-  std::vector < uint8_t > frame;
-  frame.resize(0); // resize the command
-
-  for (uint8_t i = 0; i < data.size (); i += 2 ) { // fill the command array
-    std::string sub_str(data, i, 2); // take 2 bytes from the command
-    char hexstoi = (char)std::strtol(&sub_str[0], 0 , 16); // convert to a number
-    frame.push_back(hexstoi);  // write the number to the line item of the new command
-  }
-
-
-  return frame;
-
-}
-
-
-
-void NiceBusT4::send_array_cmd (std::vector<uint8_t> data) {          // sends break + the command prepared earlier in the array
-  return send_array_cmd((const uint8_t *)data.data(), data.size());
-}
-void NiceBusT4::send_array_cmd (const uint8_t *data, size_t len) {
-  // sending data to uart
-
-  uint8_t br_ch = 0x00;                                               // to break
-  this->parent_->flush();                                               // clear uart
-  this->parent_->set_baud_rate(BAUD_BREAK);                            // undercutting
-  this->parent_->write_byte(br_ch);                                    // sending zero at low speed, long zero.
-  this->parent_->flush();
-
-  delayMicroseconds(90);                                          // add a delay to the wait, otherwise the speed will switch before sending. With the delay on d1-mini I got a perfect signal, break = 520us
-
-  this->parent_->set_baud_rate(BAUD_WORK);                             // getting back to work awake
-  this->parent_->write_array(data, len);                                // sending the main parcel
-  this->parent_->flush();
-
-  std::string pretty_cmd = format_hex_pretty((uint8_t*)&data[0], len);                    // to output the command to the log
-  ESP_LOGI(TAG,  "Posted: %S ", pretty_cmd.c_str() );
-
-}
-
-
-// generating and sending inf commands from yaml configuration
-void NiceBusT4::send_inf_cmd(std::string to_addr, std::string whose, std::string command, std::string type_command, std::string next_data, bool data_on, std::string data_command) {
-  std::vector < uint8_t > v_to_addr = raw_cmd_prepare (to_addr);
-  std::vector < uint8_t > v_whose = raw_cmd_prepare (whose);
-  std::vector < uint8_t > v_command = NiceBusT4::raw_cmd_prepare (command);
-  std::vector < uint8_t > v_type_command = raw_cmd_prepare (type_command);
-  std::vector < uint8_t > v_next_data = raw_cmd_prepare (next_data);
-  std::vector < uint8_t > v_data_command = raw_cmd_prepare (data_command);
-
-
-  if (data_on) {
-    tx_buffer_.push(gen_inf_cmd(v_to_addr[0], v_to_addr[1], v_whose[0], v_command[0], v_type_command[0], v_next_data[0], v_data_command, v_data_command.size()));
-  } else {
-    tx_buffer_.push(gen_inf_cmd(v_to_addr[0], v_to_addr[1], v_whose[0], v_command[0], v_type_command[0], v_next_data[0]));
-  } // else
-}
-
-// generating and sending setup commands to the drive controller from a yaml configuration with minimal parameters
-void NiceBusT4::set_mcu(std::string command, std::string data_command) {
-    std::vector < uint8_t > v_command = raw_cmd_prepare (command);
-    std::vector < uint8_t > v_data_command = raw_cmd_prepare (data_command);
-    tx_buffer_.push(gen_inf_cmd(0x04, v_command[0], 0xa9, 0x00, v_data_command));
-  }
-  
-// device initialization
-void NiceBusT4::init_device (const uint8_t addr1, const uint8_t addr2, const uint8_t device ) {
-  if (device == FOR_CU) {
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, device, TYPE_M, GET, 0x00)); // drive type request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, FOR_ALL, MAN, GET, 0x00)); // manufacturer request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, FOR_ALL, FRM, GET, 0x00)); //  firmware request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, FOR_ALL, PRD, GET, 0x00)); //product request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, FOR_ALL, HWR, GET, 0x00)); //hardware request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, device, POS_MAX, GET, 0x00));   //opening position request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, device, POS_MIN, GET, 0x00)); // closing position request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, FOR_ALL, DSC, GET, 0x00)); //description request
-    if (is_walky)  // requesting the maximum value for the encoder
-      tx_buffer_.push(gen_inf_cmd(addr1, addr2, device, MAX_OPN, GET, 0x00, {0x01}, 1));
-    else
-      tx_buffer_.push(gen_inf_cmd(addr1, addr2, device, MAX_OPN, GET, 0x00));
-    request_position();  // current position request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, device, INF_STATUS, GET, 0x00)); //Gate status (Open/Closed/Stopped)
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, device, AUTOCLS, GET, 0x00)); // Auto-closing
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, device, PH_CLS_ON, GET, 0x00)); // Close after Photo
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, device, ALW_CLS_ON, GET, 0x00)); // Always close
-  }
-  if (device == FOR_OXI) {
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, FOR_ALL, PRD, GET, 0x00)); //product request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, FOR_ALL, HWR, GET, 0x00)); //hardware request
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, FOR_ALL, FRM, GET, 0x00)); //  firmware request    
-    tx_buffer_.push(gen_inf_cmd(addr1, addr2, FOR_ALL, DSC, GET, 0x00)); //description request    
-  }
-  
-}
-
-// Requesting the conditional current position of the actuator
-void NiceBusT4::request_position(void) {
-  if (is_walky)
-    tx_buffer_.push(gen_inf_cmd(this->addr_to[0], this->addr_to[1], FOR_CU, CUR_POS, GET, 0x00, {0x01}, 1));
-  else
-    tx_buffer_.push(gen_inf_cmd(FOR_CU, CUR_POS, GET));
-}
-
-// Updating the current position of the actuator
-void NiceBusT4::update_position(uint16_t newpos) {
-  last_position_time = millis();
-  _pos_usl = newpos;
-  position = (_pos_usl - _pos_cls) * 1.0f / (_pos_opn - _pos_cls);
-  ESP_LOGI(TAG, "Conditional goal position: %d, position in %%: %.3f", newpos, position);
-  if (position < CLOSED_POSITION_THRESHOLD) position = COVER_CLOSED;
-  publish_state_if_changed();  // publish the status
-  
-  if ((position_hook_type == STOP_UP && _pos_usl >= position_hook_value) || (position_hook_type == STOP_DOWN && _pos_usl <= position_hook_value)) {
-  	ESP_LOGI(TAG, "The desired position has been reached. Stopping the gate");
-  	send_cmd(STOP);
-  	position_hook_type = IGNORE;
+void NiceBusT4::handle_setting_(uint8_t field, const Bytes &data) {
+  const uint8_t value = data[0];
+  switch (field) {
+    case TYPE_M:
+      drive_type_ = value;
+      ESP_LOGI(TAG, "Drive type %02X", value);
+      break;
+    case INF_IO:
+      if (data.size() >= 3 && (data[2] == 1 || data[2] == 2)) {
+        handle_motion_(data[2] == 1 ? CLOSED : OPENED);
+        publish_if_changed_();
+      }
+      break;
+    case MAX_OPN:
+    case POS_MIN:
+    case POS_MAX:
+    case CUR_POS: {
+      if (data.size() < 2) return;
+      const auto count = read_word(data.data());
+      if (field == CUR_POS) {
+        update_position_(walky_ ? data[1] : count);
+      } else if (field == MAX_OPN) {
+        max_position_ = walky_ ? data[1] : count;
+        if (walky_ && max_position_) open_position_ = max_position_;
+      } else if (field == POS_MIN) {
+        closed_position_ = count;
+      } else if (count) {
+        open_position_ = count;
+      }
+      break;
+    }
+    case INF_STATUS:
+      handle_motion_(value);
+      publish_if_changed_();
+      break;
+    case AUTOCLS:
+      autocls_flag = value != 0;
+      break;
+    case PH_CLS_ON:
+      photocls_flag = value != 0;
+      break;
+    case ALW_CLS_ON:
+      alwayscls_flag = value != 0;
+      break;
   }
 }
 
-// Publishing the gate status when the gate changes
-void NiceBusT4::publish_state_if_changed(void) {
-  if (current_operation == COVER_OPERATION_IDLE) position_hook_type = IGNORE;
-  if (last_published_op != current_operation || last_published_pos != position) {
+void NiceBusT4::handle_motion_(uint8_t state) {
+  switch (state) {
+    case STA_OPENING:
+    case OPEN | 0x80:
+      current_operation = COVER_OPERATION_OPENING;
+      break;
+    case STA_CLOSING:
+    case CLOSE | 0x80:
+      current_operation = COVER_OPERATION_CLOSING;
+      break;
+    case OPENED:
+    case CLOSED:
+      // The Road 400 may report no maximum. Use its last observed end position.
+      if (state == OPENED && !max_position_ && encoder_ && *encoder_ > closed_position_)
+        max_position_ = open_position_ = *encoder_;
+      current_operation = COVER_OPERATION_IDLE;
+      position = state == OPENED ? COVER_OPEN : COVER_CLOSED;
+      target_.reset();
+      break;
+    case 0x00:  // Unknown
+    case 0x01:  // Stopped (status query)
+    case 0x0B:  // Travel learning completed
+    case STOPPED:
+    case PART_OPENED:
+    case ENDTIME:
+    case STOPPED | 0x80:
+    case ENDTIME | 0x80:
+      current_operation = COVER_OPERATION_IDLE;
+      target_.reset();
+      request_position_();
+      break;
+  }
+}
+
+void NiceBusT4::update_position_(uint16_t value) {
+  last_position_ = millis();
+  encoder_ = value;
+  if (open_position_ == closed_position_) {
+    ESP_LOGW(TAG, "Open and closed encoder limits are identical");
+    publish_if_changed_();
+    return;
+  }
+  const float fraction = float(value - closed_position_) / (open_position_ - closed_position_);
+  position = fraction < 0.007f ? COVER_CLOSED : std::min(fraction, COVER_OPEN);
+  if (target_ && ((target_direction_ == COVER_OPERATION_OPENING && position >= *target_) ||
+                  (target_direction_ == COVER_OPERATION_CLOSING && position <= *target_)))
+    send_cmd(STOP);
+  publish_if_changed_();
+}
+
+void NiceBusT4::publish_if_changed_() {
+  if (published_operation_ != current_operation || published_position_ != position) {
+    published_operation_ = current_operation;
+    published_position_ = position;
     publish_state();
-    last_published_op = current_operation;
-    last_published_pos = position;
   }
 }
 
-}  // namespace bus_t4
-}  // namespace esphome
+}  // namespace esphome::bus_t4
