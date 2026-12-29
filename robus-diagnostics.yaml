@@ -1,12 +1,19 @@
 # Optional package for a ROBUSR10 cover with id nice_cover.
 # The component rate-limits reads and prioritises encoder traffic.
+time:
+  - platform: homeassistant
+    id: gate_clock
+    timezone: UTC
+
 interval:
-  - interval: 1s
+  - interval: 500ms
     then:
       - lambda: id(nice_cover).poll_diagnostics();
-  - interval: 2s
+  - interval: 1s
     then:
       - lambda: |-
+          const auto wall = id(gate_clock).utcnow();
+          id(nice_cover).set_diagnostic_clock(wall.is_valid() ? wall.timestamp : 0);
           const auto &d = id(nice_cover).diagnostics();
           const uint32_t now = millis();
           auto publish_flag = [](auto *sensor, float raw, unsigned mask) {
@@ -22,8 +29,256 @@ interval:
           publish_flag(id(stop_fault), errors, 4);
           publish_flag(id(config_fault), errors, 24);
           publish_flag(id(history_obstruction), d.obstructions.read(now), 1);
+          publish_flag(id(motor_energised), d.output_mask & 1 ? d.outputs.read(now, 10000) : NAN, 1);
+          publish_flag(id(out_1_active), d.output_mask & 4 ? d.outputs.read(now, 10000) : NAN, 4);
+          publish_flag(id(out_2_active), d.output_mask & 8 ? d.outputs.read(now, 10000) : NAN, 8);
+          publish_flag(id(battery_mode), d.supply_mask & 8 ? d.supply.read(now, 10000) : NAN, 8);
+          publish_flag(id(in_standby), d.supply_mask & 4 ? d.supply.read(now, 10000) : NAN, 4);
+          publish_flag(id(standby_setting), d.standby_enabled.read(now, 600000), 1);
+          publish_flag(id(preflash_enabled), d.pre_flash.read(now, 600000), 1);
+          publish_flag(id(photo_close_setting), d.close_photo.read(now, 600000), 1);
+          publish_flag(id(elevated_load), d.travel.elevated(), 1);
+          publish_flag(id(close_interrupted), d.travel.observed ? float(d.travel.close_interrupted) : NAN, 1);
+          publish_flag(id(away_warning), d.travel.observed ? float(d.travel.away_seconds(now) >= 300) : NAN, 1);
 
 sensor:
+  - platform: template
+    name: BlueBUS load
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().bus_load.read(millis());
+  - platform: template
+    name: Courtesy light countdown
+    entity_category: diagnostic
+    unit_of_measurement: "s"
+    device_class: duration
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      return id(nice_cover).diagnostics().light_seconds.dynamic(millis());
+  - platform: template
+    name: Encoder position
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      return id(nice_cover).diagnostics().encoder.read(millis(), 600000);
+  - platform: template
+    name: Closed limit position
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().closed_limit.read(millis(), 600000);
+  - platform: template
+    name: Open limit position
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().open_limit.read(millis(), 600000);
+  - platform: template
+    name: Pedestrian position 1
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().preset[0].read(millis(), 600000);
+  - platform: template
+    name: Pedestrian position 2
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().preset[1].read(millis(), 600000);
+  - platform: template
+    name: Pedestrian position 3
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().preset[2].read(millis(), 600000);
+  - platform: template
+    name: Opening slowdown distance
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().slowdown[0].read(millis(), 600000);
+  - platform: template
+    name: Opening speed setting
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().drive_speed[0].read(millis(), 600000);
+  - platform: template
+    name: Opening slow speed setting
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().slow_speed[0].read(millis(), 600000);
+  - platform: template
+    name: Opening force setting
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().force[0].read(millis(), 600000);
+  - platform: template
+    name: Closing slowdown distance
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().slowdown[1].read(millis(), 600000);
+  - platform: template
+    name: Closing speed setting
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().drive_speed[1].read(millis(), 600000);
+  - platform: template
+    name: Closing slow speed setting
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().slow_speed[1].read(millis(), 600000);
+  - platform: template
+    name: Closing force setting
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().force[1].read(millis(), 600000);
+  - platform: template
+    name: Photocell close delay
+    entity_category: diagnostic
+    unit_of_measurement: "s"
+    device_class: duration
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().photo_delay.read(millis(), 600000);
+  - platform: template
+    name: Courtesy light timer
+    entity_category: diagnostic
+    unit_of_measurement: "s"
+    device_class: duration
+    accuracy_decimals: 0
+    update_interval: 10s
+    lambda: |-
+      return id(nice_cover).diagnostics().light_timer.read(millis(), 600000);
+  - platform: template
+    name: Last journey peak torque
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().travel.peak;
+  - platform: template
+    name: Last journey mean torque
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().travel.average;
+  - platform: template
+    name: Last journey minimum voltage
+    entity_category: diagnostic
+    unit_of_measurement: "V"
+    device_class: voltage
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().travel.minimum_voltage;
+  - platform: template
+    name: Opening torque baseline
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().travel.opening_load.baseline;
+  - platform: template
+    name: Closing torque baseline
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().travel.closing_load.baseline;
+  - platform: template
+    name: Time away from closed
+    entity_category: diagnostic
+    unit_of_measurement: "s"
+    device_class: duration
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().travel.away_seconds(millis());
+  - platform: template
+    name: Completed journeys
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().travel.journeys;
+  - platform: template
+    name: Direction reversals
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().travel.reversals;
+  - platform: template
+    name: Intermediate stops
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().travel.stops;
+  - platform: template
+    name: Controller disconnects
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().losses;
+  - platform: template
+    name: Photocell signal changes
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().photo_changes;
+  - platform: template
+    name: STOP interruptions
+    entity_category: diagnostic
+    state_class: total_increasing
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      return id(nice_cover).diagnostics().stop_trips;
   - platform: template
     name: Maintenance remaining
     entity_category: diagnostic
@@ -107,6 +362,65 @@ sensor:
 
 text_sensor:
   - platform: template
+    name: Last photocell change
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: |-
+      const auto ts = id(nice_cover).diagnostics().last_photo;
+      if (!ts) return {"Unknown"};
+      return {ESPTime::from_epoch_utc(ts).strftime("%Y-%m-%dT%H:%M:%SZ")};
+  - platform: template
+    name: Last STOP interruption
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: |-
+      const auto ts = id(nice_cover).diagnostics().last_stop;
+      if (!ts) return {"Unknown"};
+      return {ESPTime::from_epoch_utc(ts).strftime("%Y-%m-%dT%H:%M:%SZ")};
+  - platform: template
+    name: Last controller fault time
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: |-
+      const auto ts = id(nice_cover).diagnostics().last_fault;
+      if (!ts) return {"Unknown"};
+      return {ESPTime::from_epoch_utc(ts).strftime("%Y-%m-%dT%H:%M:%SZ")};
+  - platform: template
+    name: STOP input type
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: |-
+      const auto &d = id(nice_cover).diagnostics();
+      return {d.stop_type(millis())};
+  - platform: template
+    name: Output 1 assignment
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: |-
+      const auto &d = id(nice_cover).diagnostics();
+      return {d.assignment(0, millis())};
+  - platform: template
+    name: Output 2 assignment
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: |-
+      const auto &d = id(nice_cover).diagnostics();
+      return {d.assignment(1, millis())};
+  - platform: template
+    name: Last full journey
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: |-
+      const auto &d = id(nice_cover).diagnostics();
+      return {d.travel.last_trip};
+  - platform: template
+    name: Last controller fault
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: |-
+      const auto &d = id(nice_cover).diagnostics();
+      return {d.fault.empty() ? "None observed" : d.fault};
+  - platform: template
     name: BlueBUS photocell PHOTO (sampled)
     entity_category: diagnostic
     update_interval: 5s
@@ -136,6 +450,53 @@ text_sensor:
       return {"Button " + std::to_string(d.remote_button) + " / event " + std::to_string(d.remote_events)};
 
 binary_sensor:
+  - platform: template
+    name: Motor energised
+    id: motor_energised
+    entity_category: diagnostic
+  - platform: template
+    name: Output 1 active
+    id: out_1_active
+    entity_category: diagnostic
+  - platform: template
+    name: Output 2 active
+    id: out_2_active
+    entity_category: diagnostic
+  - platform: template
+    name: Battery mode
+    id: battery_mode
+    entity_category: diagnostic
+  - platform: template
+    name: Standby active
+    id: in_standby
+    entity_category: diagnostic
+  - platform: template
+    name: Standby enabled
+    id: standby_setting
+    entity_category: diagnostic
+  - platform: template
+    name: Pre-flash enabled
+    id: preflash_enabled
+    entity_category: diagnostic
+  - platform: template
+    name: Close after photocell enabled
+    id: photo_close_setting
+    entity_category: diagnostic
+  - platform: template
+    name: Elevated motor load
+    id: elevated_load
+    entity_category: diagnostic
+    device_class: problem
+  - platform: template
+    name: Closing interrupted
+    id: close_interrupted
+    entity_category: diagnostic
+    device_class: problem
+  - platform: template
+    name: Away from closed over 5 minutes
+    id: away_warning
+    entity_category: diagnostic
+    device_class: problem
   - platform: template
     name: Position reference fault
     id: position_fault

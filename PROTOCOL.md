@@ -87,11 +87,23 @@ Value requests use device `04`, operation `99` and no payload.
 | 81 | 1 | Configured pause in seconds. |
 | 22, 23 | 2 each | Second and third pedestrian presets in encoder units. |
 | 51, 52 | 1 each | Assignments of outputs 1 and 2. The optional courtesy light buttons check for mode 6. |
+| 11, 18, 19, 21, 24, 25 | 2 each | Current encoder count, open and closed limits, first preset and two slowdown distances. |
+| 42, 43, 45, 46, 4A, 4B | 1 each | Normal speeds, reduced speeds and force settings in opening/closing pairs. |
+| 5B, 84, 85, 8C, 94 | 1 each | Courtesy duration, close after PHOTO, PHOTO delay, standby enable and pre-flash enable. |
+
+D1 INFO on FG01c has a five-byte header and fourteen availability bytes.
+Apply byte 4 masks `01`, `04` and `08` to the corresponding data byte for
+motor 1 and the two output commands. Byte 5 value `03` identifies a normally
+closed STOP input. Byte 9 masks `04` and `08` indicate standby and battery
+operation. Do not infer output activity from byte 12. The observed value
+was `01` with both outputs off.
 
 D2 INFO (operation `89`, reply `09`) gives 14 descriptors after a five-byte
 header. Bit 15 marks support. The lower 15 bits of descriptors 5 and 10
 (zero-based) both read 100 on this controller. The component suppresses
 percentages without a usable scale or when a reading exceeds its scale.
+D2 descriptor 3 gives the BlueBUS load scale. On FG01c this is 100. The
+load and courtesy countdown are words at offsets 6 and 4 respectively.
 
 DA returned eight zeros on FG01c. This does not verify that history is
 populated. Codes 3 and 10 flag an obstruction in the stored history.

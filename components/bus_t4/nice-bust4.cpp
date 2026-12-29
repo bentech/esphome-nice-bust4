@@ -66,7 +66,9 @@ void NiceBusT4::loop() {
   tx_led_.update(now);
   if (last_reply_ && now - *last_reply_ >= OFFLINE_MS) {
     last_reply_.reset();
-    diagnostics_ = {};
+    diagnostics_.disconnected();
+    input_info_requested_ = false;
+    was_moving_ = refresh_after_motion_ = false;
     hardware_info_requested_ = false;
     partial_2_ = partial_3_ = 0;
     output_1_ = output_2_ = 0;
@@ -269,23 +271,39 @@ void NiceBusT4::poll_diagnostics() {
   }
   const bool waiting = autocls_flag && diagnostics_.travel.endpoint == OPENED && now - opened_at_ < 300000 &&
                        (now - opened_at_ < 5000 || diagnostics_.countdown.read(now, 4000) > 0);
+  if (!moving && !hardware_info_requested_) {
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, DIAG_PAR, GET_SUPP_CMD));
+    hardware_info_requested_ = true;
+    return;
+  }
+  if (!moving && !input_info_requested_) {
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, INF_IO, GET_SUPP_CMD));
+    input_info_requested_ = true;
+    return;
+  }
   if ((moving || waiting) && poll_due(now, last_hardware_, 900)) {
     last_hardware_ = now;
     enqueue_(info_frame(*controller_, gateway_, FOR_CU, DIAG_PAR, GET));
     return;
   }
-  if (moving || waiting) return;
-  if (!hardware_info_requested_) {
-    enqueue_(info_frame(*controller_, gateway_, FOR_CU, DIAG_PAR, GET_SUPP_CMD));
-    hardware_info_requested_ = true;
+  if (poll_due(now, last_photo_poll_, 1900) || poll_due(now, last_io_poll_, 1900)) {
+    const bool photo = now - last_photo_poll_ >= now - last_io_poll_;
+    (photo ? last_photo_poll_ : last_io_poll_) = now;
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, photo ? DIAG_BB : INF_IO, GET));
     return;
   }
-  if (last_diagnostic_ && !poll_due(now, last_diagnostic_, 5000)) return;
+  if (moving || waiting || (last_diagnostic_ && !poll_due(now, last_diagnostic_, 1900))) return;
   last_diagnostic_ = now;
-  static constexpr uint8_t FIELDS[] = {DIAG_BB, INF_IO, DIAG_PAR, MANEUVER_LOG, P_COUNT, T_VAL, P_TIME,
-                                       INF_P_OPN2, INF_P_OPN3, OUT1, OUT2};
+  static constexpr uint8_t FIELDS[] = {
+      DIAG_PAR, MANEUVER_LOG, P_COUNT, T_VAL, P_TIME, OUT1, OUT2, INF_P_OPN1, INF_P_OPN2, INF_P_OPN3,
+      POS_MIN, POS_MAX, INF_SLOW_OPN, INF_SLOW_CLS, SPEED_OPN, SPEED_CLS, SPEED_SLW_OPN, SPEED_SLW_CLS,
+      OPN_PWR, CLS_PWR, PH_CLS_ON, PH_CLS_TIME, BLINK_ON, STAND_BY_ACT, LAMP_TIME, CUR_POS};
   enqueue_(info_frame(*controller_, gateway_, FOR_CU, FIELDS[next_diagnostic_], GET));
   next_diagnostic_ = (next_diagnostic_ + 1) % (sizeof(FIELDS) / sizeof(FIELDS[0]));
+  if (!next_diagnostic_) {
+    if (!diagnostics_.torque_scale) hardware_info_requested_ = false;
+    if (!diagnostics_.output_mask) input_info_requested_ = false;
+  }
 }
 
 void NiceBusT4::discover_() {
@@ -329,9 +347,12 @@ void NiceBusT4::handle_frame_(const Bytes &frame) {
   const uint8_t field = frame[10];
   const uint8_t code = frame[11];
   if (frame[6] == INF && code == GET_SUPP_CMD - 0x80) {
-    if (source == controller_ && read_word(&frame[2]) == gateway_ && device == FOR_CU && field == DIAG_PAR &&
-        is_robus_r10_() && frame[13] == NOERR && frame[12] == frame.size() - 16)
-      diagnostics_.hardware_info(Bytes(frame.begin() + 14, frame.end() - 2));
+    if (source == controller_ && read_word(&frame[2]) == gateway_ && device == FOR_CU &&
+        is_robus_r10_() && frame[13] == NOERR && frame[12] == frame.size() - 16) {
+      const Bytes info(frame.begin() + 14, frame.end() - 2);
+      if (field == DIAG_PAR) diagnostics_.hardware_info(info);
+      if (field == INF_IO) diagnostics_.input_info(info);
+    }
     return;
   }
   if (frame[6] == INF && (code == GET - 0x80 || code == GET - 0x81 || code == SET - 0x80)) {
@@ -431,19 +452,11 @@ void NiceBusT4::handle_identity_(uint16_t source, uint8_t field, const Bytes &da
 
 void NiceBusT4::handle_setting_(uint8_t field, const Bytes &data) {
   const uint8_t value = data[0];
+  if (is_robus_r10_()) diagnostics_.update(field, data, millis());
   switch (field) {
     case TYPE_M:
       drive_type_ = value;
       ESP_LOGI(TAG, "Drive type %02X", value);
-      break;
-    case DIAG_BB:
-    case INF_IO:
-    case DIAG_PAR:
-    case P_COUNT:
-    case T_VAL:
-    case P_TIME:
-    case MANEUVER_LOG:
-      if (is_robus_r10_()) diagnostics_.update(field, data, millis());
       break;
     case INF_P_OPN2:
     case INF_P_OPN3:
@@ -529,6 +542,7 @@ void NiceBusT4::handle_motion_(uint8_t state) {
 
 void NiceBusT4::update_position_(uint16_t value) {
   last_position_ = millis();
+  diagnostics_.encoder = {float(value), last_position_};
   encoder_ = value;
   if (open_position_ == closed_position_) {
     ESP_LOGW(TAG, "Open and closed encoder limits are identical");

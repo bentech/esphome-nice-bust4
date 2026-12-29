@@ -165,10 +165,12 @@ packages:
   robus_diagnostics: !include robus-diagnostics.yaml
 ```
 
-While idle the package reads one field every five seconds. A complete pass
-takes about 55 seconds with an empty command queue. During movement and a
-reported auto-close countdown it requests motor data about once a second.
-Position targets take priority. **Inputs Status** refreshes the photocell,
+The package samples BlueBUS and the controller inputs about every two
+seconds. While idle it also rotates through 26 diagnostic and configuration
+fields over about 52 seconds. During movement and a reported auto-close
+countdown it requests motor data about once a second. The component skips
+these requests when the command queue is busy or a position target is active.
+**Inputs Status** refreshes the photocell,
 STOP input and limits. **Refresh manoeuvre history** reads the eight slots
 without clearing them.
 
@@ -187,9 +189,47 @@ without clearing them.
 | Position, BlueBUS, STOP circuit and controller settings faults | Separate Home Assistant problem sensors from the controller's input diagnostics. |
 | Manoeuvre history and obstruction | Eight slots in controller order. The problem sensor indicates an obstacle code anywhere in the history. An all-zero reply is unverified and leaves the sensor unknown. |
 | Last OXI remote button | Last button seen on a compatible receiver. The event count distinguishes repeated presses. It does not identify a person. |
+| BlueBUS load | Controller-reported percentage of the available scale. This is not a current reading in amps. |
+| STOP input type | The electrical input type recognised by the controller, such as normally closed. |
+| Motor energised, output 1 and 2 active | Sampled output commands. A lamp or motor may fail even if its output is energised. |
+| Battery mode, standby active | Controller flags when supported. Battery mode needs verification against a real supply change. |
+| Output assignments and timers | Configured functions, courtesy duration and remaining time, pre-flash, standby and close-after-photocell settings. |
+| Travel settings | Encoder position, limits, pedestrian presets and slowdown distances in pulses. Speed and force settings are controller percentages. |
+
+### Journey and maintenance monitoring
+
+One full opening or closing counts as one journey. The last journey stores
+the peak and mean of sampled torque values and the lowest observed service
+voltage. A trip with no samples leaves these readings unknown. A reversal
+or intermediate stop ends the measurement. These events include intentional
+commands and do not identify a physical obstruction.
+
+Opening and closing have separate running averages. A journey needs at
+least five torque samples and at least one per two seconds on average to
+qualify. After five qualifying journeys in one direction, a reading at least
+25% and five percentage points above that direction's baseline is excluded
+from the average. Three consecutive qualifying high readings in that direction
+flag **Elevated motor load**. A normal qualifying trip clears that direction's
+flag. The baseline is a maintenance aid, not a force or safety measurement.
+
+**Closing interrupted** tracks a stop or reversal during closing until the
+next closed report. **Time away from closed** starts on observed departure
+or the first open report. At five minutes it raises a separate warning.
+These indicators never issue commands. **Photocell signal changes** counts
+both edges of the raw signal. **STOP interruptions** counts transitions
+from normal to interrupted. The event times are UTC and require clock
+synchronisation from Home Assistant. An unknown time can mean no event
+has occurred since startup or that the clock was unavailable.
+
+The journey, event and disconnect counters and torque baselines reset
+on ESP restart. To track full journeys across restarts in Home Assistant,
+create daily, weekly and monthly Utility Meter helpers with **Completed
+journeys** as their source and periodic source resets enabled.
 
 Live diagnostic samples expire after 150 seconds or on controller loss.
-Non-zero speed, torque and countdown samples expire after four seconds.
+Output and power flags expire after ten seconds, configuration readings
+after ten minutes and non-zero speed, torque and countdown samples after
+four seconds. Historical results and counters remain across bus outages.
 These samples can miss short events. Keep safety functions in the gate
 controller. Never use a sampled value as permission to move the gate.
 

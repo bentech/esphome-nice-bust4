@@ -34,6 +34,7 @@ class NiceBusT4 : public cover::Cover, public Component, public uart::UARTDevice
   void set_mcu(const std::string &field, const std::string &data);
   void request_inputs();
   void poll_diagnostics();
+  void set_diagnostic_clock(uint32_t seconds) { diagnostics_.clock_seconds = seconds; }
   void refresh_history();
   void request_extra_control(uint8_t command);
   const RobusDiagnostics &diagnostics() const { return diagnostics_; }
@@ -84,6 +85,8 @@ class NiceBusT4 : public cover::Cover, public Component, public uart::UARTDevice
   RobusDiagnostics diagnostics_;
   uint32_t last_diagnostic_{0};
   uint32_t last_hardware_{0};
+  uint32_t last_photo_poll_{0}, last_io_poll_{0};
+  bool input_info_requested_{false};
   uint32_t opened_at_{0};
   bool refresh_after_motion_{false};
   bool was_moving_{false};

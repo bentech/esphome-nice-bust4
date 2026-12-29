@@ -77,6 +77,66 @@ static void check_robus_diagnostics() {
   assert(diag.temperature.read(20) == -5);
 }
 
+static void check_monitoring() {
+  RobusDiagnostics d;
+  d.input_info(parse_hex("01.81.E1.41.0E.0F.07.43.00.0D.FF.FF.FF.FF.3C.1F.FF.01.00"));
+  Bytes io = parse_hex("01.00.02.00.00.03.00.00.00.00.00.02.01.00");
+  d.update(INF_IO,io,1000);
+  assert(d.output_mask == 13 && d.supply_mask == 60 && d.stop_trips == 0);
+  assert(std::string(d.stop_type(1000)) == "Normally closed");
+  d.clock_seconds = 1234567890;
+  io[0]=0;
+  io[4]=5;
+  io[9]=8;
+  d.update(INF_IO,io,3000);
+  d.update(INF_IO,io,5000);
+  assert(d.last_stop == d.clock_seconds && d.stop_trips == 1);
+  assert(d.outputs.read(5000)==5 && d.supply.read(5000)==8);
+  Bytes photo(27);
+  photo[2]=1;
+  d.update(DIAG_BB,photo,1000);
+  photo[11]=photo[19]=1;
+  d.update(DIAG_BB,photo,3000);
+  assert(d.photo_changes==1 && d.last_photo==d.clock_seconds);
+  photo[11]=0;
+  d.update(DIAG_BB,photo,20000);
+  assert(d.photo_changes==1);
+  d.update(OUT1,{5},1000);
+  d.update(INF_P_OPN3,{0x0f,0xa0},1000);
+  d.update(SPEED_CLS,{60},1000);
+  assert(d.preset[2].value==4000 && d.drive_speed[1].value==60);
+  assert(std::string(d.assignment(0,2000))=="Flashing lamp");
+  auto &t=d.travel;
+  assert(std::isnan(t.away_seconds(0)) && std::isnan(t.elevated()));
+  t.observe(CLOSED,1000);
+  uint32_t now=2000;
+  for(int i=0;i<8;++i) {
+    t.observe(STA_OPENING,now);
+    for(int j=0;j<10;++j) t.sample(i<5 ? 20.0f : 35.0f,34.0f);
+    t.observe(OPENED,now+10000);
+    assert(t.away_seconds(now+11000)==11);
+    t.observe(STA_CLOSING,now+12000);
+    for(int j=0;j<10;++j) t.sample(j<5 ? 25.0f : 35.0f,34.0f-float(j%3));
+    t.observe(CLOSED,now+22000);
+    assert(t.minimum_voltage==32 && t.average==30 && t.peak==35);
+    now+=24000;
+  }
+  assert(t.journeys==16 && t.elevated()==1 && t.opening_load.baseline==20 && t.closing_load.baseline==30);
+  t.observe(STA_OPENING,now);
+  t.observe(OPENED,now+3000);
+  assert(std::isnan(t.average) && std::isnan(t.peak));
+  t.observe(STA_CLOSING,now+5000);
+  t.observe(STA_OPENING,now+7000);
+  assert(t.reversals==1 && t.close_interrupted);
+  t.observe(STOPPED,now+10000);
+  assert(t.stops==1);
+  t.observe(CLOSED,now+11000);
+  assert(!t.close_interrupted && t.journeys==17);
+  d.disconnected();
+  assert(d.losses==1 && d.travel.journeys==17 && d.stop_trips==1);
+  assert(std::isnan(d.travel.away_seconds(now+12000)) && std::isnan(d.outputs.value));
+}
+
 static void check_motor_health() {
   RobusDiagnostics diag;
   const auto info = parse_hex("55.2E.00.66.00.03.08.27.4A.04.D2.09.21.00.02.81.E2.41.0E.80.00.80.00.80.00.80.64."
@@ -147,6 +207,7 @@ static void check_motor_health() {
 
 int main() {
   check_motor_health();
+  check_monitoring();
   check_robus_diagnostics();
   // STOP from img/uart_stop_cmd.png, plus the original project's example frames.
   const Bytes stop{0x55, 0x0C, 0x00, 0x03, 0x00, 0x81, 0x01, 0x05, 0x86, 0x01, 0x82, 0x02, 0x64, 0xE5, 0x0C};
