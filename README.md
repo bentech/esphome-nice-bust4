@@ -198,7 +198,10 @@ without clearing them.
 
 ### Journey and maintenance monitoring
 
-One full opening or closing counts as one journey. The last journey stores
+One full opening or closing counts as one journey. A pause or idle status
+after a confirmed full opening preserves the start point for automatic
+closing. Joining a pause after reboot cannot establish that start point.
+The last journey stores
 the peak and mean of sampled torque values and the lowest observed service
 voltage. A trip with no samples leaves these readings unknown. A reversal
 or intermediate stop ends the measurement. These events include intentional

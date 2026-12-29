@@ -22,6 +22,7 @@ enum sub_run_cmd2 : uint8_t {
   OPENED = 0x04,
   CLOSED = 0x05,
   ENDTIME = 0x06,  // Motion timed out
+  STA_PAUSED = 0x07,  // Waiting during the automatic closing pause
   STOPPED = 0x08,
   PART_OPENED = 0x10,
 };

@@ -74,6 +74,9 @@ struct TravelTimes {
   }
 
   void observe(uint8_t state, uint32_t now) {
+    // A status poll during an auto-close delay may report pause or idle.
+    // Remember an already observed open endpoint, never infer a new one.
+    if (!moving && endpoint == OPENED && (state == STA_PAUSED || state == 0x01)) return;
     if (state == (OPEN | 0x80)) state = STA_OPENING;
     if (state == (CLOSE | 0x80)) state = STA_CLOSING;
     if (state == CLOSED) {

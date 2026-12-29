@@ -137,6 +137,51 @@ static void check_monitoring() {
   assert(std::isnan(d.travel.away_seconds(now+12000)) && std::isnan(d.outputs.value));
 }
 
+static void check_auto_close_pause() {
+  // Two round trips. Only the second pause spans a 30-second status query.
+  TravelTimes t;
+  t.observe(CLOSED, 0);
+  t.observe(STA_OPENING, 1000);
+  t.observe(OPENED, 29500);
+  t.observe(STA_CLOSING, 40600);
+  t.observe(CLOSED, 69000);
+  assert(t.journeys == 2);
+  t.observe(STA_OPENING, 100000);
+  t.observe(OPENED, 128600);
+  t.observe(STA_PAUSED, 158600);
+  t.observe(STA_CLOSING, 163000);
+  t.observe(STA_CLOSING, 173000);
+  t.observe(CLOSED, 191300);
+  assert(t.journeys == 4 && t.closing == 28.3f && t.stops == 0);
+  assert(std::string(t.last_trip) == "Closed");
+
+  // A partial run, a stop in motion and a pause after startup must not
+  // create an endpoint, even if a closing report follows.
+  t.observe(STA_OPENING, 200000);
+  t.observe(STOPPED, 208000);
+  t.observe(STA_PAUSED, 209000);
+  t.observe(STA_CLOSING, 210000);
+  t.observe(CLOSED, 224000);
+  assert(t.journeys == 4 && t.stops == 1);
+  TravelTimes joined;
+  joined.observe(STA_PAUSED, 1000);
+  joined.observe(STA_CLOSING, 2000);
+  joined.observe(CLOSED, 30000);
+  assert(joined.journeys == 0);
+  joined.observe(OPENED, 40000);
+  joined.observe(0x01, 70000);
+  joined.observe(STA_CLOSING, 71000);
+  joined.observe(0x01, 76000);
+  joined.observe(STA_CLOSING, 77000);
+  joined.observe(CLOSED, 105000);
+  assert(joined.journeys == 0 && joined.stops == 1);
+  joined.observe(OPENED, 110000);
+  joined.observe(0x01, 140000);
+  joined.observe(STA_CLOSING, 141000);
+  joined.observe(CLOSED, 169000);
+  assert(joined.journeys == 1);
+}
+
 static void check_motor_health() {
   RobusDiagnostics diag;
   const auto info = parse_hex("55.2E.00.66.00.03.08.27.4A.04.D2.09.21.00.02.81.E2.41.0E.80.00.80.00.80.00.80.64."
@@ -206,6 +251,7 @@ static void check_motor_health() {
 }
 
 int main() {
+  check_auto_close_pause();
   check_motor_health();
   check_monitoring();
   check_robus_diagnostics();
