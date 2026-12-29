@@ -127,6 +127,7 @@ enum command_pkt : uint8_t {
   DIAG_BB = 0xD0,         // BlueBus diagnostics
   INF_IO = 0xD1,          // Input and output state
   DIAG_PAR = 0xD2,        // Other diagnostics
+  MANEUVER_LOG = 0xDA,    // Eight outcome slots, newest slot unknown
   CUR_MAN = 0x02,         // Current manoeuvre
   SUBMNU = 0x04,          // Submenu
   STA = 0xC0,             // Motion status

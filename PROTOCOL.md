@@ -70,3 +70,38 @@ data_command: ""
 one byte each. Operations include GET (`99`) and SET (`A9`). With `data_on`
 enabled, supply 1–242 hex bytes in `data_command`. Force actions use the
 `force` argument as hex data. Recognition actions take no arguments.
+
+## ROBUSR10 read-only diagnostics
+
+The [captured frames](tests/protocol_test.cpp) are from firmware FG01c.
+Offsets below count from the start of the reply data at frame byte 14.
+Value requests use device `04`, operation `99` and no payload.
+
+| Field | Reply size | Meaning |
+| --- | --- | --- |
+| D0 | 27 | BlueBUS PHOTO is bit 0 of byte 2 for presence. Check line, standby and fault flags before reading bit 0 in both bytes 11 and 19. |
+| D1 | 14 | Byte 0 bit 0 indicates STOP input continuity status. Byte 2 bits 0 and 1 are the open and closed limits. Byte 10 masks `01`, `02`, `04` and `18` indicate position, BlueBUS, STOP and settings faults respectively. |
+| D2 | 28 | Big-endian words at offsets 2, 8, 10, 14 and 20 give the countdown, service voltage, torque, sign-magnitude motor temperature and speed. |
+| DA | 8 | Manoeuvre outcome codes. Preserve wire order because the newest slot is unconfirmed. |
+| B2, B1 | 4 each | Big-endian maintenance count and threshold respectively. |
+| 81 | 1 | Configured pause in seconds. |
+| 22, 23 | 2 each | Second and third pedestrian presets in encoder units. |
+| 51, 52 | 1 each | Assignments of outputs 1 and 2. The optional courtesy light buttons check for mode 6. |
+
+D2 INFO (operation `89`, reply `09`) gives 14 descriptors after a five-byte
+header. Bit 15 marks support. The lower 15 bits of descriptors 5 and 10
+(zero-based) both read 100 on this controller. The component suppresses
+percentages without a usable scale or when a reading exceeds its scale.
+
+DA returned eight zeros on FG01c. This does not verify that history is
+populated. Codes 3 and 10 flag an obstruction in the stored history.
+An unrecognised code leaves the obstruction result unknown unless another
+slot positively identifies one. See the [community manoeuvre decoder](https://github.com/Jordi-14/homeassistant_nice/blob/main/custom_components/nice_bidiwifi/protocol/t4/maneuvers.py).
+
+The closed gate returned `02` in D1 byte 2 and `05` in the status reply
+(`04/01`). D1 is a bit field. Treating it as a motion code caused a false
+open event. Keep these diagnostics separate from cover updates.
+
+References include the [Nice ROBUS diagnostics tables](https://www.niceforyou.com/sites/default/files/upload/manuals/robus_600-1000-en.pdf#page=18)
+and community interpretations of [D0](https://github.com/Jordi-14/homeassistant_nice/blob/main/custom_components/nice_bidiwifi/protocol/t4/bluebus.py)
+and [D1/D2](https://github.com/Jordi-14/homeassistant_nice/blob/main/custom_components/nice_bidiwifi/protocol/t4/io.py).

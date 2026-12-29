@@ -1,4 +1,5 @@
 # Local configuration and generated files
+/local/
 secrets.yaml
 .esphome/
 .pio/

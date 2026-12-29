@@ -1,0 +1,22 @@
+# Optional. Include only after checking the installation and its physical safeguards.
+button:
+  - platform: template
+    name: Partial opening 2
+    disabled_by_default: true
+    on_press:
+      - lambda: id(nice_cover).request_extra_control(bus_t4::P_OPN2);
+  - platform: template
+    name: Partial opening 3
+    disabled_by_default: true
+    on_press:
+      - lambda: id(nice_cover).request_extra_control(bus_t4::P_OPN3);
+  - platform: template
+    name: Courtesy light timer
+    disabled_by_default: true
+    on_press:
+      - lambda: id(nice_cover).request_extra_control(bus_t4::LIGHT_TIMER);
+  - platform: template
+    name: Courtesy light toggle
+    disabled_by_default: true
+    on_press:
+      - lambda: id(nice_cover).request_extra_control(bus_t4::LIGHT_SW);

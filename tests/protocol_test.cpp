@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "robus_diagnostics.h"
 
 #include <cassert>
 #include <iostream>
@@ -15,7 +16,138 @@ static void check_stream(const Bytes &frame) {
   }
 }
 
+static void check_robus_diagnostics() {
+  // A reply arrives one tick after the loop sampled the clock.
+  assert(!poll_due(100, 101, 30000));
+  assert(!poll_due(30099, 100, 30000));
+  assert(poll_due(30100, 100, 30000));
+  assert(!poll_due(0x00000001, 0xFFFFFFF0, 500));
+  assert(poll_due(0x00000200, 0xFFFFFFF0, 500));
+
+  RobusDiagnostics diag;
+  assert(std::isnan(diag.voltage.read(0)));
+  // Recorded replies from ROBUSR10 FG01c with the gate fully closed.
+  auto replay = [&](const char *raw) {
+    const auto frame = parse_hex(raw);
+    check_stream(frame);
+    assert(frame[12] == frame.size() - 16 && frame[13] == NOERR);
+    diag.update(frame[10], Bytes(frame.begin() + 14, frame.end() - 2), 100);
+  };
+  replay("55.1B.00.66.00.03.08.14.79.04.D1.19.0E.00.01.00.02.00.00.03.00.00.00.00.00.02.01.00.C1.1B");
+  assert(std::string(diag.limit_state(101)) == "Closed");
+  assert(std::string(diag.stop_state(101)) == "Normal");
+  replay("55.28.00.66.00.03.08.21.4C.04.D0.19.1B.00.11.00.81.00.00.00.00.00.00.00.00.7F.01.00."
+         "00.00.00.00.00.01.00.C0.00.00.00.00.00.F9.28");
+  assert(std::string(diag.photo_state(101)) == "On");
+  Bytes photo(27);
+  photo[2] = 1;
+  diag.update(DIAG_BB, photo, 110);
+  assert(std::string(diag.photo_state(110)) == "Off");
+  photo[6] = 1;
+  diag.update(DIAG_BB, photo, 120);
+  assert(std::string(diag.photo_state(120)) == "Fault");
+  photo[12] = 0x80;
+  diag.update(DIAG_BB, photo, 130);
+  assert(std::string(diag.photo_state(130)) == "Standby");
+  assert(std::string(diag.stop_state(130)) == "Normal");
+  assert(std::string(diag.photo_state(150130)) == "Unknown");
+  replay("55.29.00.66.00.03.08.22.4F.04.D2.19.1C.00.00.00.00.00.00.00.00.03.00.23.00.00.00.00.00.16."
+         "00.00.00.00.00.00.00.00.00.00.00.00.E5.29");
+  assert(diag.voltage.read(100) == 35 && diag.temperature.read(100) == 22);
+  replay("55.11.00.66.00.03.08.0A.67.04.B2.19.04.00.00.00.0A.2A.8B.11");
+  replay("55.11.00.66.00.03.08.0A.67.04.B1.19.04.00.00.00.1B.58.EB.11");
+  replay("55.0E.00.66.00.03.08.07.6A.04.81.19.01.00.1E.83.0E");
+  assert(diag.count.read(101) == 2602 && diag.threshold.read(101) == 7000 && diag.pause.read(101) == 30);
+
+  diag.update(INF_IO, {1, 0, 1}, 200);
+  diag.update(DIAG_PAR, Bytes(28, 0xFF), 200);
+  assert(std::string(diag.limit_state(200)) == "Closed");
+  assert(std::string(diag.stop_state(150100)) == "Unknown");
+  assert(std::isnan(diag.temperature.read(150100)));
+  Bytes inputs(14);
+  inputs[2] = 0x41;
+  diag.update(INF_IO, inputs, 300);
+  assert(std::string(diag.limit_state(300)) == "Open");
+  assert(std::string(diag.stop_state(300)) == "Triggered or fault");
+  assert(std::string(diag.photo_state(300)) == "Standby");
+  Bytes hardware(28);
+  hardware[14] = 0x80;
+  hardware[15] = 5;
+  diag.update(DIAG_PAR, hardware, 0xFFFFFFF0);
+  assert(diag.temperature.read(20) == -5);
+}
+
+static void check_motor_health() {
+  RobusDiagnostics diag;
+  const auto info = parse_hex("55.2E.00.66.00.03.08.27.4A.04.D2.09.21.00.02.81.E2.41.0E.80.00.80.00.80.00.80.64."
+                              "80.00.80.64.00.00.80.00.00.00.00.00.80.64.00.00.80.00.00.00.34.2E");
+  check_stream(info);
+  Bytes motor(28);
+  motor[3] = 19;
+  motor[11] = 39;
+  motor[21] = 72;
+  diag.update(DIAG_PAR, motor, 20);
+  assert(std::isnan(diag.torque.read(20)) && std::isnan(diag.speed.read(20)));
+  diag.hardware_info(Bytes(info.begin() + 14, info.end() - 2));
+  diag.update(DIAG_PAR, motor, 50);
+  assert(diag.speed.dynamic(50) == 72 && diag.torque.dynamic(50) == 39);
+  assert(diag.countdown.dynamic(50) == 19 && std::isnan(diag.countdown.dynamic(4050)));
+  motor[11] = 101;
+  motor[21] = 0;
+  diag.update(DIAG_PAR, motor, 100);
+  assert(std::isnan(diag.torque.read(100)) && diag.speed.dynamic(4100) == 0);
+  diag.update(T_VAL, {0, 0, 0x1b, 0x58}, 100);
+  assert(std::isnan(diag.remaining(100)));
+  diag.update(P_COUNT, {0, 0, 0x0a, 0x2a}, 100);
+  assert(diag.remaining(101) == 4398);
+  diag.update(P_COUNT, {0, 1, 0, 0}, 200);
+  assert(diag.remaining(201) == 0 && std::isnan(diag.remaining(150100)));
+
+  const auto slots = parse_hex("55.15.00.66.00.03.08.0E.63.04.DA.19.08.00.00.00.00.00.00.00.00.00.CF.15");
+  check_stream(slots);
+  diag.update(MANEUVER_LOG, Bytes(slots.begin() + 14, slots.end() - 2), 100);
+  assert(diag.history == "Unverified (all zero)" && std::isnan(diag.obstructions.read(100)));
+  diag.update(MANEUVER_LOG, {0, 1, 2, 3, 4, 6, 7, 10}, 200);
+  assert(diag.obstructions.read(201) == 1);
+  assert(diag.history == "OK | BlueBUS | Photocell | Obstacle | STOP | Duty limit | Electrical | Encoder obstacle");
+  diag.update(MANEUVER_LOG, {1, 2, 3}, 250);
+  assert(diag.obstructions.read(251) == 1);
+  diag.update(MANEUVER_LOG, {1, 2, 4, 5, 6, 7, 8, 9}, 300);
+  assert(diag.obstructions.read(301) == 0);
+  diag.update(MANEUVER_LOG, {42, 0, 0, 0, 0, 0, 0, 0}, 400);
+  assert(std::isnan(diag.obstructions.read(400)));
+  assert(std::string(diag.history_state(150400)) == "Unknown");
+  Bytes io(14);
+  io[10] = 0xE6;
+  diag.update(INF_IO, io, 500);
+  assert(diag.errors.read(500) == 6);
+
+  TravelTimes t;
+  t.observe(STA_OPENING, 2000);
+  t.observe(OPENED, 10000);  // Joined an opening in progress.
+  assert(std::isnan(t.opening));
+  t.observe(CLOSE | 0x80, 11000);
+  t.observe(STA_CLOSING, 15000);
+  t.observe(CLOSED, 39000);
+  assert(t.closing == 28);
+  t.observe(OPEN | 0x80, 40000);
+  t.observe(STA_OPENING, 42000);
+  t.observe(OPENED, 69000);
+  assert(t.opening == 29);
+  t.observe(STA_CLOSING, 70000);
+  t.observe(STOPPED, 74000);
+  t.observe(STA_CLOSING, 78000);
+  t.observe(CLOSED, 90000);
+  assert(t.closing == 28);
+  t.observe(STA_OPENING, 91000);
+  t.observe(STA_CLOSING, 94000);
+  t.observe(CLOSED, 97000);
+  assert(t.closing == 28 && t.opening == 29);
+}
+
 int main() {
+  check_motor_health();
+  check_robus_diagnostics();
   // STOP from img/uart_stop_cmd.png, plus the original project's example frames.
   const Bytes stop{0x55, 0x0C, 0x00, 0x03, 0x00, 0x81, 0x01, 0x05, 0x86, 0x01, 0x82, 0x02, 0x64, 0xE5, 0x0C};
   assert(control_frame(3, 0x81, STOP) == stop);

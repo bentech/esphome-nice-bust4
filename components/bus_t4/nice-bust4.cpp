@@ -14,7 +14,28 @@ static const char *const TAG = "bus_t4.cover";
 static constexpr uint32_t DISCOVERY_MS = 10000;
 static constexpr uint32_t POSITION_MS = 500;
 static constexpr uint32_t BUS_IDLE_MS = 100;
+static constexpr uint32_t PROBE_MS = 30000;
+static constexpr uint32_t OFFLINE_MS = 3 * PROBE_MS;
 static constexpr size_t MAX_PENDING = 32;
+
+void NiceBusT4::ActivityLed::setup() {
+  if (pin == nullptr) return;
+  pin->setup();
+  pin->digital_write(false);
+}
+
+void NiceBusT4::ActivityLed::pulse() {
+  if (pin == nullptr) return;
+  if (!started) pin->digital_write(true);
+  started = millis();
+}
+
+void NiceBusT4::ActivityLed::update(uint32_t now) {
+  if (started && now - *started >= 60) {
+    pin->digital_write(false);
+    started.reset();
+  }
+}
 
 CoverTraits NiceBusT4::get_traits() {
   CoverTraits traits;
@@ -24,7 +45,9 @@ CoverTraits NiceBusT4::get_traits() {
 }
 
 void NiceBusT4::setup() {
-  last_discovery_ = last_activity_ = millis();
+  rx_led_.setup();
+  tx_led_.setup();
+  last_probe_ = last_discovery_ = last_activity_ = millis();
   discover_();
 }
 
@@ -38,7 +61,17 @@ void NiceBusT4::dump_config() {
 }
 
 void NiceBusT4::loop() {
-  const uint32_t now = millis();
+  uint32_t now = millis();
+  rx_led_.update(now);
+  tx_led_.update(now);
+  if (last_reply_ && now - *last_reply_ >= OFFLINE_MS) {
+    last_reply_.reset();
+    diagnostics_ = {};
+    hardware_info_requested_ = false;
+    partial_2_ = partial_3_ = 0;
+    output_1_ = output_2_ = 0;
+    ESP_LOGW(TAG, "No controller traffic for 90 seconds");
+  }
   if (now - last_activity_ >= BUS_IDLE_MS) reader_.reset();
 
   uint8_t byte;
@@ -50,11 +83,18 @@ void NiceBusT4::loop() {
     }
   }
 
+  // A frame handler may have just updated the probe and position timers.
+  now = millis();
   if (now - last_discovery_ >= DISCOVERY_MS) {
     last_discovery_ = now;
     if (pending_.empty() && (!controller_ || !drive_type_ || drive_info_.manufacturer.empty())) discover_();
   }
-  if (controller_ && !robus_ && current_operation != COVER_OPERATION_IDLE && now - last_position_ >= POSITION_MS &&
+  // A stationary gate can be silent. Ask for status without moving it.
+  if (controller_ && pending_.empty() && poll_due(now, last_probe_, PROBE_MS)) {
+    last_probe_ = now;
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, INF_STATUS, GET));
+  }
+  if (controller_ && !robus_ && current_operation != COVER_OPERATION_IDLE && poll_due(now, last_position_, POSITION_MS) &&
       pending_.empty()) {
     request_position_();
   }
@@ -91,6 +131,7 @@ void NiceBusT4::transmit_(const Bytes &frame) {
   }
   delayMicroseconds(52);
   write_array(frame);
+  tx_led_.pulse();
   ESP_LOGD(TAG, "TX %s", format_hex_pretty(frame).c_str());
 }
 
@@ -185,7 +226,66 @@ void NiceBusT4::set_auto_close(bool enabled) {
 }
 
 void NiceBusT4::request_inputs() {
-  if (require_controller_()) enqueue_(info_frame(*controller_, gateway_, FOR_CU, DIAG_BB, GET));
+  if (!require_controller_()) return;
+  enqueue_(info_frame(*controller_, gateway_, FOR_CU, DIAG_BB, GET));
+  if (is_robus_r10_())
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, INF_IO, GET));
+}
+
+void NiceBusT4::refresh_history() {
+  if (controller_ && controller_connected() && is_robus_r10_() && current_operation == COVER_OPERATION_IDLE &&
+      pending_.empty())
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, MANEUVER_LOG, GET));
+}
+
+void NiceBusT4::request_extra_control(uint8_t command) {
+  if (!controller_connected() || !is_robus_r10_() || current_operation != COVER_OPERATION_IDLE || !pending_.empty())
+    return;
+  if (command == LIGHT_TIMER || command == LIGHT_SW) {
+    if (output_1_ == 6 || output_2_ == 6) send_cmd(command);
+    return;
+  }
+  if (command != P_OPN2 && command != P_OPN3) return;
+  const auto preset = command == P_OPN2 ? partial_2_ : partial_3_;
+  if (position == COVER_CLOSED && preset > closed_position_ && preset < open_position_ && max_position_ &&
+      preset <= max_position_)
+    send_cmd(command);
+  else
+    ESP_LOGW(TAG, "Ignoring unconfirmed or out-of-range partial opening");
+}
+
+void NiceBusT4::poll_diagnostics() {
+  if (!controller_ || !controller_connected() || !is_robus_r10_() || !pending_.empty()) return;
+  const auto now = millis();
+  const bool moving = current_operation != COVER_OPERATION_IDLE;
+  // Skip the extra query if it could delay a position-target stop.
+  if (target_) return;
+  if (!moving && refresh_after_motion_) {
+    refresh_history();
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, DIAG_PAR, GET));
+    last_hardware_ = now;
+    refresh_after_motion_ = false;
+    return;
+  }
+  const bool waiting = autocls_flag && diagnostics_.travel.endpoint == OPENED && now - opened_at_ < 300000 &&
+                       (now - opened_at_ < 5000 || diagnostics_.countdown.read(now, 4000) > 0);
+  if ((moving || waiting) && poll_due(now, last_hardware_, 900)) {
+    last_hardware_ = now;
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, DIAG_PAR, GET));
+    return;
+  }
+  if (moving || waiting) return;
+  if (!hardware_info_requested_) {
+    enqueue_(info_frame(*controller_, gateway_, FOR_CU, DIAG_PAR, GET_SUPP_CMD));
+    hardware_info_requested_ = true;
+    return;
+  }
+  if (last_diagnostic_ && !poll_due(now, last_diagnostic_, 5000)) return;
+  last_diagnostic_ = now;
+  static constexpr uint8_t FIELDS[] = {DIAG_BB, INF_IO, DIAG_PAR, MANEUVER_LOG, P_COUNT, T_VAL, P_TIME,
+                                       INF_P_OPN2, INF_P_OPN3, OUT1, OUT2};
+  enqueue_(info_frame(*controller_, gateway_, FOR_CU, FIELDS[next_diagnostic_], GET));
+  next_diagnostic_ = (next_diagnostic_ + 1) % (sizeof(FIELDS) / sizeof(FIELDS[0]));
 }
 
 void NiceBusT4::discover_() {
@@ -215,11 +315,25 @@ void NiceBusT4::request_position_() {
 void NiceBusT4::handle_frame_(const Bytes &frame) {
   ESP_LOGD(TAG, "RX %s", format_hex_pretty(frame).c_str());
   const auto source = read_word(&frame[4]);
-  if (source == gateway_ || frame.size() < 16) return;  // Local echo or a command without a response body.
+  if (source == gateway_) return;  // Ignore local echoes.
+  rx_led_.pulse();
+  if (frame.size() < 16) return;
+  if (source == controller_) {
+    if (!last_reply_) ESP_LOGI(TAG, "Controller %04X online", source);
+    last_reply_ = millis();
+    // Background diagnostic reads must not indefinitely postpone a position check.
+    if (frame[6] == CMD || (frame[9] == FOR_CU && frame[10] == INF_STATUS)) last_probe_ = *last_reply_;
+  }
 
   const uint8_t device = frame[9];
   const uint8_t field = frame[10];
   const uint8_t code = frame[11];
+  if (frame[6] == INF && code == GET_SUPP_CMD - 0x80) {
+    if (source == controller_ && read_word(&frame[2]) == gateway_ && device == FOR_CU && field == DIAG_PAR &&
+        is_robus_r10_() && frame[13] == NOERR && frame[12] == frame.size() - 16)
+      diagnostics_.hardware_info(Bytes(frame.begin() + 14, frame.end() - 2));
+    return;
+  }
   if (frame[6] == INF && (code == GET - 0x80 || code == GET - 0x81 || code == SET - 0x80)) {
     if (frame[13] != NOERR) {
       ESP_LOGW(TAG, "Device %04X returned error %02X for field %02X", source, frame[13], field);
@@ -246,9 +360,11 @@ void NiceBusT4::handle_frame_(const Bytes &frame) {
   }
 
   if (device == FOR_OXI && source == receiver_ && frame[13] == NOERR) {
-    if (field == 0x26 && code == 0x41 && frame.size() >= 20)
-      ESP_LOGD(TAG, "Remote button %u, ID %X%02X%02X%02X", frame[14] >> 4, frame[14] & 0x0F, frame[15], frame[16],
-               frame[17]);
+    if (field == 0x26 && code == 0x41 && frame.size() >= 20) {
+      diagnostics_.remote_button = frame[14] >> 4;
+      ++diagnostics_.remote_events;
+      ESP_LOGD(TAG, "OXI button %u", diagnostics_.remote_button);
+    }
     if (field == 0x25 && code == 0x01 && frame.size() >= 25)
       ESP_LOGD(TAG, "Remote entry %02X%02X%02X%02X, button %u", frame[19], frame[18], frame[17], frame[16],
                frame[21] + 1);
@@ -269,6 +385,7 @@ void NiceBusT4::handle_identity_(uint16_t source, uint8_t field, const Bytes &da
   if (field == WHO) {
     if (data[0] == FOR_CU && !controller_) {
       controller_ = source;
+      last_reply_ = last_probe_ = millis();
       ESP_LOGI(TAG, "Found controller at %04X", source);
       discover_();
     } else if (data[0] == FOR_OXI && !receiver_) {
@@ -319,11 +436,22 @@ void NiceBusT4::handle_setting_(uint8_t field, const Bytes &data) {
       drive_type_ = value;
       ESP_LOGI(TAG, "Drive type %02X", value);
       break;
+    case DIAG_BB:
     case INF_IO:
-      if (data.size() >= 3 && (data[2] == 1 || data[2] == 2)) {
-        handle_motion_(data[2] == 1 ? CLOSED : OPENED);
-        publish_if_changed_();
-      }
+    case DIAG_PAR:
+    case P_COUNT:
+    case T_VAL:
+    case P_TIME:
+    case MANEUVER_LOG:
+      if (is_robus_r10_()) diagnostics_.update(field, data, millis());
+      break;
+    case INF_P_OPN2:
+    case INF_P_OPN3:
+      if (data.size() == 2) (field == INF_P_OPN2 ? partial_2_ : partial_3_) = read_word(data.data());
+      break;
+    case OUT1:
+    case OUT2:
+      if (data.size() == 1) (field == OUT1 ? output_1_ : output_2_) = value;
       break;
     case MAX_OPN:
     case POS_MIN:
@@ -360,6 +488,9 @@ void NiceBusT4::handle_setting_(uint8_t field, const Bytes &data) {
 }
 
 void NiceBusT4::handle_motion_(uint8_t state) {
+  const auto now = millis();
+  if (state == OPENED && diagnostics_.travel.endpoint != OPENED) opened_at_ = now;
+  diagnostics_.travel.observe(state, now);
   switch (state) {
     case STA_OPENING:
     case OPEN | 0x80:
@@ -391,6 +522,9 @@ void NiceBusT4::handle_motion_(uint8_t state) {
       request_position_();
       break;
   }
+  const bool moving = current_operation != COVER_OPERATION_IDLE;
+  if (was_moving_ && !moving) refresh_after_motion_ = true;
+  was_moving_ = moving;
 }
 
 void NiceBusT4::update_position_(uint16_t value) {

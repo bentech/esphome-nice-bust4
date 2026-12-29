@@ -1,0 +1,170 @@
+# Optional package for a ROBUSR10 cover with id nice_cover.
+# The component rate-limits reads and prioritises encoder traffic.
+interval:
+  - interval: 1s
+    then:
+      - lambda: id(nice_cover).poll_diagnostics();
+  - interval: 2s
+    then:
+      - lambda: |-
+          const auto &d = id(nice_cover).diagnostics();
+          const uint32_t now = millis();
+          auto publish_flag = [](auto *sensor, float raw, unsigned mask) {
+            if (std::isnan(raw)) {
+              if (sensor->has_state()) sensor->invalidate_state();
+            } else {
+              sensor->publish_state((static_cast<unsigned>(raw) & mask) != 0);
+            }
+          };
+          const float errors = d.errors.read(now);
+          publish_flag(id(position_fault), errors, 1);
+          publish_flag(id(bluebus_fault), errors, 2);
+          publish_flag(id(stop_fault), errors, 4);
+          publish_flag(id(config_fault), errors, 24);
+          publish_flag(id(history_obstruction), d.obstructions.read(now), 1);
+
+sensor:
+  - platform: template
+    name: Maintenance remaining
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: return id(nice_cover).diagnostics().remaining(millis());
+  - platform: template
+    name: Motor torque
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: return id(nice_cover).diagnostics().torque.dynamic(millis());
+  - platform: template
+    name: Motor speed
+    entity_category: diagnostic
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: return id(nice_cover).diagnostics().speed.dynamic(millis());
+  - platform: template
+    name: Auto-close countdown
+    entity_category: diagnostic
+    unit_of_measurement: "s"
+    device_class: duration
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: return id(nice_cover).diagnostics().countdown.dynamic(millis());
+  - platform: template
+    name: Last full opening time
+    entity_category: diagnostic
+    unit_of_measurement: "s"
+    device_class: duration
+    accuracy_decimals: 1
+    update_interval: 2s
+    lambda: return id(nice_cover).diagnostics().travel.opening;
+  - platform: template
+    name: Last full closing time
+    entity_category: diagnostic
+    unit_of_measurement: "s"
+    device_class: duration
+    accuracy_decimals: 1
+    update_interval: 2s
+    lambda: return id(nice_cover).diagnostics().travel.closing;
+  - platform: template
+    name: Motor temperature
+    entity_category: diagnostic
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: return id(nice_cover).diagnostics().temperature.read(millis());
+  - platform: template
+    name: Service voltage
+    entity_category: diagnostic
+    unit_of_measurement: "V"
+    device_class: voltage
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: return id(nice_cover).diagnostics().voltage.read(millis());
+  - platform: template
+    name: Maintenance count
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: return id(nice_cover).diagnostics().count.read(millis());
+  - platform: template
+    name: Maintenance threshold
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: return id(nice_cover).diagnostics().threshold.read(millis());
+  - platform: template
+    name: Auto-close pause
+    entity_category: diagnostic
+    unit_of_measurement: "s"
+    device_class: duration
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: return id(nice_cover).diagnostics().pause.read(millis());
+
+text_sensor:
+  - platform: template
+    name: BlueBUS photocell PHOTO (sampled)
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: return {id(nice_cover).diagnostics().photo_state(millis())};
+  - platform: template
+    name: STOP input (sampled)
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: return {id(nice_cover).diagnostics().stop_state(millis())};
+  - platform: template
+    name: Limit switches (sampled)
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: return {id(nice_cover).diagnostics().limit_state(millis())};
+  - platform: template
+    name: Manoeuvre history
+    entity_category: diagnostic
+    update_interval: 2s
+    lambda: return {id(nice_cover).diagnostics().history_state(millis())};
+  - platform: template
+    name: Last OXI remote button
+    entity_category: diagnostic
+    update_interval: 1s
+    lambda: |-
+      const auto &d = id(nice_cover).diagnostics();
+      if (!d.remote_events) return {"No event observed"};
+      return {"Button " + std::to_string(d.remote_button) + " / event " + std::to_string(d.remote_events)};
+
+binary_sensor:
+  - platform: template
+    name: Position reference fault
+    id: position_fault
+    entity_category: diagnostic
+    device_class: problem
+  - platform: template
+    name: BlueBUS fault
+    id: bluebus_fault
+    entity_category: diagnostic
+    device_class: problem
+  - platform: template
+    name: STOP circuit fault
+    id: stop_fault
+    entity_category: diagnostic
+    device_class: problem
+  - platform: template
+    name: Controller settings fault
+    id: config_fault
+    entity_category: diagnostic
+    device_class: problem
+  - platform: template
+    name: Obstruction in manoeuvre history
+    id: history_obstruction
+    entity_category: diagnostic
+    device_class: problem
+
+button:
+  - platform: template
+    name: Refresh manoeuvre history
+    entity_category: diagnostic
+    on_press:
+      - lambda: id(nice_cover).refresh_history();

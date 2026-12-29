@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1104" viewBox="0 0 1320 1104" role="img" aria-labelledby="title desc">
+  <title id="title">Nice BiDi-WiFi bench wiring for serial flashing</title>
+  <desc id="desc">With the module disconnected from the gate, connect the 3.3 volt USB serial adapter TX to module RX and adapter RX to module TX. Share ground with a regulated 3.3 volt supply. Power the module 3V3 and EN from the positive supply. Ground IO0 at power-up, then remove only that jumper. The serial pads read EN, RX, TX from left to right with the connector pointing left.</desc>
+  <style>
+    text { font-family: "Segoe UI", Arial, sans-serif; fill: #142f41; font-size: 24px }
+    .title { font-size: 44px; font-weight: 700 }
+    .sub { font-size: 23px; fill: #405669 }
+    .heading { font-size: 27px; font-weight: 700 }
+    .label { font-size: 23px; font-weight: 700 }
+    .small { font-size: 20px; fill: #435b6c }
+    .white { fill: white }
+    .ink { fill: #273847 }
+    .blue { fill: #165bbd }
+    .teal { fill: #007668 }
+    .red { fill: #b53425 }
+    .wire { fill: none; stroke-width: 5; stroke-linejoin: round; stroke-linecap: round }
+    .pin { stroke: white; stroke-width: 3 }
+    .note { font-size: 21px; font-weight: 700 }
+    .tiny { font-size: 17px; font-weight: 700; letter-spacing: 1.6px; fill: #486276 }
+  </style>
+  <rect width="1320" height="1104" fill="#f2f6f8"/>
+  <text x="48" y="64" class="title">Nice BiDi-WiFi <tspan fill="#68808d"> / </tspan> Serial flashing</text>
+  <text x="1270" y="57" class="tiny" text-anchor="end">ESP32  ·  UART0</text>
+  <text x="50" y="106" class="sub">Disconnect the module from the gate. Wire it with power off. Use 3.3 V only.</text>
+
+  <rect x="40" y="138" width="1240" height="514" rx="24" fill="white" stroke="#d6e0e7" stroke-width="2"/>
+  <!-- Signal names, not the physical order of pins. -->
+  <rect x="76" y="174" width="316" height="254" rx="14" fill="#eef4fa" stroke="#c5d6e7" stroke-width="2"/>
+  <text x="100" y="211" class="heading">USB to TTL serial</text>
+  <text x="100" y="242" class="small">3.3 V logic</text>
+  <g text-anchor="end" class="label">
+    <text x="360" y="286" class="blue label">TX</text>
+    <text x="360" y="340" class="teal label">RX</text>
+    <text x="360" y="394" class="ink label">GND</text>
+  </g>
+  <text x="100" y="311" class="small">Leave VCC,</text>
+  <text x="100" y="340" class="small">RTS and DTR</text>
+  <text x="100" y="369" class="small">disconnected.</text>
+  <rect x="76" y="464" width="316" height="155" rx="14" fill="#fbf1ed" stroke="#eccfc5" stroke-width="2"/>
+  <text x="100" y="500" class="heading">Regulated supply</text>
+  <text x="100" y="538" class="small">3.3 V</text>
+  <text x="100" y="570" class="small">500 mA min.</text>
+  <text x="360" y="538" class="label ink" text-anchor="end">−</text>
+  <text x="360" y="599" class="label red" text-anchor="end">+</text>
+
+  <rect x="914" y="174" width="330" height="445" rx="14" fill="#edf7f4" stroke="#bbd9d0" stroke-width="2"/>
+  <text x="945" y="211" class="heading">BiDi-WiFi</text>
+  <text x="945" y="242" class="small">Programming connections</text>
+  <text x="945" y="286" class="blue label">RX</text>
+  <text x="1050" y="286" class="small">GPIO3</text>
+  <text x="945" y="340" class="teal label">TX</text>
+  <text x="1050" y="340" class="small">GPIO1</text>
+  <text x="945" y="394" class="ink label">GND</text>
+  <text x="1050" y="394" class="small">Ground</text>
+  <text x="945" y="462" class="label">IO0</text>
+  <text x="1050" y="462" class="small">GPIO0 / Boot</text>
+  <text x="945" y="532" class="label red">EN</text>
+  <text x="1050" y="532" class="small">Chip enable</text>
+  <text x="945" y="599" class="label red">+3V3</text>
+  <text x="1050" y="599" class="small">Power</text>
+
+  <!-- Cross the UART signals. Dots are junctions. -->
+  <path class="wire" stroke="#165bbd" d="M392 278H914"/>
+  <path class="blue" d="M680 278l-24 -12v24z"/>
+  <path class="wire" stroke="#007668" d="M392 332H914"/>
+  <path class="teal" d="M633 332l24 -12v24z"/>
+  <text x="654" y="242" class="tiny" text-anchor="middle">CROSS TX AND RX</text>
+  <path class="wire" stroke="#273847" d="M392 386H914M392 530H458V386M535 386V454H914"/>
+  <text x="655" y="373" class="small ink" text-anchor="middle">Shared ground</text>
+  <circle cx="458" cy="386" r="8" class="ink"/><circle cx="535" cy="386" r="8" class="ink"/>
+  <path class="wire" stroke="#b53425" d="M392 591H914M535 591V524H914"/>
+  <circle cx="535" cy="591" r="8" class="red"/>
+  <rect x="566" y="433" width="321" height="42" rx="10" fill="#fff2c7" stroke="#ce8b0b" stroke-width="2"/>
+  <text x="726" y="461" class="note" text-anchor="middle" style="fill:#764706">Remove after power-up</text>
+  <rect x="566" y="503" width="321" height="42" rx="10" fill="#fff2ef" stroke="#b53425" stroke-width="2"/>
+  <text x="726" y="531" class="note red" text-anchor="middle">Keep linked to +3.3 V</text>
+  <g class="pin">
+    <circle cx="392" cy="278" r="9" class="blue"/><circle cx="914" cy="278" r="9" class="blue"/>
+    <circle cx="392" cy="332" r="9" class="teal"/><circle cx="914" cy="332" r="9" class="teal"/>
+    <circle cx="392" cy="386" r="9" class="ink"/><circle cx="914" cy="386" r="9" class="ink"/>
+    <circle cx="392" cy="530" r="9" class="ink"/><circle cx="914" cy="454" r="9" class="ink"/>
+    <circle cx="392" cy="591" r="9" class="red"/><circle cx="914" cy="591" r="9" class="red"/>
+    <circle cx="914" cy="524" r="9" class="red"/>
+  </g>
+
+  <!-- Orientation sketch for the three UART and enable pads. -->
+  <rect x="40" y="677" width="522" height="339" rx="20" fill="white" stroke="#d6e0e7" stroke-width="2"/>
+  <text x="68" y="718" class="heading">Find the three top pads</text>
+  <text x="68" y="750" class="small">Connector left, yellow buttons right</text>
+  <g>
+    <rect x="426" y="844" width="60" height="122" rx="4" fill="#253543"/>
+    <path d="M162 820H434V992H162V974H146V838H162Z" fill="#20644f" stroke="#154839" stroke-width="2"/>
+    <path d="M149 850H79M149 878H79M149 906H79M149 934H79M149 962H79" stroke="#bf8c32" stroke-width="8"/>
+    <rect x="112" y="839" width="20" height="134" rx="2" fill="#243746"/>
+    <rect x="235" y="858" width="60" height="52" rx="6" fill="#304042"/>
+    <text x="265" y="891" class="small white" text-anchor="middle">4R7</text>
+    <rect x="179" y="877" width="28" height="28" fill="#162e31"/>
+    <rect x="229" y="934" width="42" height="17" rx="2" fill="#d9bf91"/>
+    <rect x="229" y="958" width="42" height="17" rx="2" fill="#d9bf91"/>
+    <rect x="320" y="918" width="20" height="57" fill="#c3cfc8"/>
+    <rect x="270" y="936" width="51" height="24" fill="#c3cfc8"/>
+    <rect x="303" y="916" width="30" height="61" rx="2" fill="#1f3132"/>
+    <rect x="381" y="841" width="41" height="48" rx="7" fill="#ffcc38" stroke="#efe5ad" stroke-width="4"/>
+    <rect x="381" y="921" width="41" height="48" rx="7" fill="#ffcc38" stroke="#efe5ad" stroke-width="4"/>
+    <rect x="394" y="855" width="13" height="20" rx="3" fill="#a3740e"/>
+    <rect x="394" y="935" width="13" height="20" rx="3" fill="#a3740e"/>
+    <path d="M230 804V833" stroke="#b53425" stroke-width="3"/>
+    <path d="M270 804V833" stroke="#165bbd" stroke-width="3"/>
+    <path d="M310 804V833" stroke="#007668" stroke-width="3"/>
+    <circle cx="230" cy="835" r="8" fill="#fef5d4" stroke="#fff" stroke-width="2"/>
+    <circle cx="270" cy="835" r="8" fill="#fef5d4" stroke="#fff" stroke-width="2"/>
+    <circle cx="310" cy="835" r="8" fill="#fef5d4" stroke="#fff" stroke-width="2"/>
+    <g text-anchor="middle"><text x="230" y="797" class="label red">EN</text><text x="270" y="797" class="label blue">RX</text><text x="310" y="797" class="label teal">TX</text></g>
+  </g>
+
+  <rect x="583" y="677" width="697" height="339" rx="20" fill="white" stroke="#d6e0e7" stroke-width="2"/>
+  <text x="615" y="718" class="heading">Enter the serial bootloader</text>
+  <g fill="#163d54"><circle cx="638" cy="773" r="20"/><circle cx="638" cy="829" r="20"/><circle cx="638" cy="885" r="20"/></g>
+  <g text-anchor="middle"><text x="638" y="781" class="note white">1</text><text x="638" y="837" class="note white">2</text><text x="638" y="893" class="note white">3</text></g>
+  <text x="676" y="781" class="label">Power off. Link IO0 to GND and EN to +3V3.</text>
+  <text x="676" y="837" class="label">Power on. Wait one second.</text>
+  <text x="676" y="893" class="label">Release IO0. Keep EN high while flashing.</text>
+  <path d="M615 927H1248" stroke="#e0e7eb" stroke-width="2"/>
+  <text x="615" y="963" class="note">Normal boot after flashing</text>
+  <text x="615" y="993" class="small">Leave IO0 open and cycle the bench power with EN high.</text>
+  <text x="660" y="1070" text-anchor="middle" class="label red">Never ground EN while linked to +3V3. Keep 5 V and 24 V off all programming pads.</text>
+</svg>
